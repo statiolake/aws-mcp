@@ -46,6 +46,7 @@ func newServer(cfg *Config, backend *caller.CLI) *mcp.Server {
 		backend = caller.NewCLI(caller.CLI{
 			Path: cfg.AWSCLI, Region: cfg.Region, Profile: cfg.Profile, Timeout: cfg.CallTimeout,
 			MaxConcurrent: cfg.Limits.MaxConcurrency, MaxBodyBytes: cfg.MaxBody,
+			AuthRefresh: cfg.AuthRefresh, AuthRefreshTimeout: cfg.AuthRefreshTimeout,
 		})
 	}
 	var api caller.Caller = backend

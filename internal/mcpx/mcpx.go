@@ -4,6 +4,7 @@
 package mcpx
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"runtime/debug"
@@ -79,4 +80,17 @@ func (e Env) Int(name string, def int) int {
 		return n
 	}
 	return def
+}
+
+// Command parses a command given as a JSON array of strings, the program
+// first: ["aws", "sso", "login"]. Empty means no command.
+func Command(name, s string) ([]string, error) {
+	if s == "" {
+		return nil, nil
+	}
+	var argv []string
+	if err := json.Unmarshal([]byte(s), &argv); err != nil || len(argv) == 0 || argv[0] == "" {
+		return nil, fmt.Errorf(`%s must be a JSON array of strings, the program first, e.g. '["aws","sso","login"]'; got %q`, name, s)
+	}
+	return argv, nil
 }

@@ -27,6 +27,12 @@ type Rule struct {
 	Absent []string `json:"absent,omitempty"`
 	// Region, when set, must equal --region.
 	Region string `json:"region,omitempty"`
+	// IfFile and UnlessFile, when set, make the rule match only while that
+	// file exists or does not exist; Touch creates a file when the rule
+	// answers. Together they model state such as a sign-in.
+	IfFile     string `json:"if_file,omitempty"`
+	UnlessFile string `json:"unless_file,omitempty"`
+	Touch      string `json:"touch,omitempty"`
 
 	Stdout  any    `json:"stdout,omitempty"` // JSON value printed on stdout
 	Stderr  string `json:"stderr,omitempty"`
@@ -52,8 +58,10 @@ type Invocation struct {
 	Input     map[string]any `json:"input"`
 	Region    string         `json:"region"`
 	Profile   string         `json:"profile"`
-	Start     int64          `json:"start"`
-	End       int64          `json:"end"`
+	// EnvProfile is AWS_PROFILE in the fake's environment.
+	EnvProfile string `json:"env_profile"`
+	Start      int64  `json:"start"`
+	End        int64  `json:"end"`
 }
 
 // MaybeRun acts as the fake CLI and exits if FAKE_AWS=1; otherwise it returns.
@@ -66,7 +74,7 @@ func MaybeRun() {
 
 func run(args []string) int {
 	start := time.Now().UnixNano()
-	inv := Invocation{Args: args}
+	inv := Invocation{Args: args, EnvProfile: os.Getenv("AWS_PROFILE")}
 	var positional []string
 	var rawInput, skeleton string
 	for i := 0; i < len(args); i++ {
@@ -157,6 +165,9 @@ func run(args []string) int {
 		if rule.Stderr != "" {
 			fmt.Fprint(os.Stderr, rule.Stderr)
 		}
+		if rule.Touch != "" {
+			os.WriteFile(rule.Touch, nil, 0o600)
+		}
 		code = rule.Exit
 	}
 	inv.End = time.Now().UnixNano()
@@ -195,6 +206,9 @@ next:
 		if r.Region != "" && r.Region != inv.Region {
 			continue
 		}
+		if r.IfFile != "" && !exists(r.IfFile) || r.UnlessFile != "" && exists(r.UnlessFile) {
+			continue
+		}
 		for k, want := range r.Match {
 			got, ok := inv.Input[k]
 			if !ok || !jsonEqual(got, want) {
@@ -209,6 +223,11 @@ next:
 		return r
 	}
 	return nil
+}
+
+func exists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
 }
 
 func jsonEqual(a, b any) bool {

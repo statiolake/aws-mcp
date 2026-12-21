@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -364,5 +365,63 @@ func TestReadmeExamples(t *testing.T) {
 		if res.Err != nil || strings.TrimSpace(res.Output) != want[i] {
 			t.Errorf("README example %d: %q, %v\n%s", i+1, res.Output, res.Err, src)
 		}
+	}
+}
+
+func TestAuthRefreshConfig(t *testing.T) {
+	cfg := testConfig(t)
+	if cfg.AuthRefresh != nil || cfg.AuthRefreshTimeout != 5*time.Minute {
+		t.Fatalf("defaults = %q, %v", cfg.AuthRefresh, cfg.AuthRefreshTimeout)
+	}
+	cfg = testConfig(t, "--auth-refresh", `["aws","sso","login"]`, "--auth-refresh-timeout", "2m")
+	if strings.Join(cfg.AuthRefresh, " ") != "aws sso login" || cfg.AuthRefreshTimeout != 2*time.Minute {
+		t.Fatalf("flags = %q, %v", cfg.AuthRefresh, cfg.AuthRefreshTimeout)
+	}
+	env := map[string]string{"AWS_MCP_AUTH_REFRESH": `["aws","sso","login","--profile","my-sso-profile"]`}
+	cfg, _, err := parseConfig(nil, func(k string) string { return env[k] }, io.Discard)
+	if err != nil || len(cfg.AuthRefresh) != 5 {
+		t.Fatalf("env = %q, %v", cfg.AuthRefresh, err)
+	}
+	for _, bad := range []string{"aws sso login", `[]`, `[""]`, `{"a":1}`, `[1]`} {
+		if _, _, err := parseConfig([]string{"--auth-refresh", bad}, func(string) string { return "" }, io.Discard); err == nil || !strings.Contains(err.Error(), "JSON array") {
+			t.Errorf("%q: err = %v", bad, err)
+		}
+	}
+}
+
+// TestStdioAuthRefresh signs in again over the real stdio transport with a
+// refresh command that prints to stdout: its output must not reach the MCP
+// channel.
+func TestStdioAuthRefresh(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "signed-in")
+	f := fakeaws.New(t, []fakeaws.Rule{
+		{Service: "sts", Operation: "get-caller-identity", UnlessFile: marker, Exit: 255,
+			Stderr: "\nThe SSO session associated with this profile has expired or is otherwise invalid. To refresh this SSO session run aws sso login with the corresponding profile.\n"},
+		{Service: "sts", Operation: "get-caller-identity", Stdout: map[string]any{"Account": "123456789012"}},
+		{Service: "sso", Operation: "login", Touch: marker, Stdout: map[string]any{"not": "MCP"}},
+	})
+	cmd := exec.Command(os.Args[0])
+	refresh, _ := json.Marshal([]string{f.Path, "sso", "login"})
+	cmd.Env = append(os.Environ(), "AWS_MCP_TEST_SERVE=1", "AWS_MCP_TEST_ARGS=--aws-cli "+f.Path, "AWS_MCP_AUTH_REFRESH="+string(refresh))
+	cmd.Env = append(cmd.Env, f.Env[1:]...)
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil).Connect(ctx, &mcp.CommandTransport{Command: cmd}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "call_aws", Arguments: map[string]any{"service": "sts", "operation": "GetCallerIdentity"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.IsError || !strings.Contains(res.Content[0].(*mcp.TextContent).Text, "123456789012") {
+		t.Fatalf("result = %+v", res.Content[0])
+	}
+	cs.Close()
+	if !strings.Contains(stderr.String(), `"not": "MCP"`) {
+		t.Fatalf("refresh output not on stderr: %q", stderr.String())
 	}
 }

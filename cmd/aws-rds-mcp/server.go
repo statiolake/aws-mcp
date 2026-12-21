@@ -24,7 +24,8 @@ type RDSQueryInput struct {
 
 func newServer(cfg *Config, backend caller.Caller) *mcp.Server {
 	if backend == nil {
-		backend = caller.NewCLI(caller.CLI{Path: cfg.AWSCLI, Region: cfg.Region, Profile: cfg.Profile, Timeout: cfg.CallTimeout})
+		backend = caller.NewCLI(caller.CLI{Path: cfg.AWSCLI, Region: cfg.Region, Profile: cfg.Profile, Timeout: cfg.CallTimeout,
+			AuthRefresh: cfg.AuthRefresh, AuthRefreshTimeout: cfg.AuthRefreshTimeout})
 	}
 	srv := mcp.NewServer(&mcp.Implementation{Name: "aws-rds-mcp", Version: mcpx.BuildVersion(version)}, &mcp.ServerOptions{
 		Instructions: "Use rds_query for read-only SQL on Aurora/RDS clusters through the RDS Data API. Statements always run in a transaction that is rolled back.",

@@ -13,11 +13,15 @@ import (
 // Config is the server configuration, from flags with AWS_RDS_MCP_*
 // environment variables as defaults.
 type Config struct {
-	AWSCLI         string
-	Region         string
-	Profile        string
-	CallTimeout    time.Duration
-	MaxOutputBytes int
+	AWSCLI      string
+	Region      string
+	Profile     string
+	CallTimeout time.Duration
+	// AuthRefresh signs in again when credentials expire (argv); see
+	// caller.CLI.AuthRefresh.
+	AuthRefresh        []string
+	AuthRefreshTimeout time.Duration
+	MaxOutputBytes     int
 }
 
 func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (*Config, bool, error) {
@@ -31,6 +35,9 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (*
 	fs.StringVar(&c.Profile, "profile", e.String("PROFILE", ""), "default profile; empty uses the CLI's own resolution (AWS_PROFILE) [AWS_RDS_MCP_PROFILE]")
 	fs.DurationVar(&c.CallTimeout, "call-timeout", e.Duration("CALL_TIMEOUT", 60*time.Second), "time limit for one Data API call [AWS_RDS_MCP_CALL_TIMEOUT]")
 	fs.IntVar(&c.MaxOutputBytes, "max-output", e.Int("MAX_OUTPUT", 100000), "output size limit per tool call in bytes [AWS_RDS_MCP_MAX_OUTPUT]")
+	var authRefresh string
+	fs.StringVar(&authRefresh, "auth-refresh", e.String("AUTH_REFRESH", ""), `command that signs in again when a call fails because its credentials expired, as a JSON array, e.g. '["aws","sso","login"]'; it runs with AWS_PROFILE set to the call's profile, then the call is retried once; empty disables [AWS_RDS_MCP_AUTH_REFRESH]`)
+	fs.DurationVar(&c.AuthRefreshTimeout, "auth-refresh-timeout", e.Duration("AUTH_REFRESH_TIMEOUT", 5*time.Minute), "time limit for one run of --auth-refresh (it waits for the sign-in in the browser) [AWS_RDS_MCP_AUTH_REFRESH_TIMEOUT]")
 	fs.BoolVar(&version, "version", false, "print the version and exit")
 	fs.Usage = func() {
 		fmt.Fprintf(fs.Output(), "Usage: aws-rds-mcp [flags]\n\nAn MCP server (stdio) for read-only SQL on Aurora / RDS through the RDS Data API.\n\nFlags:\n")
@@ -41,6 +48,14 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (*
 	}
 	if fs.NArg() > 0 {
 		return nil, false, fmt.Errorf("unexpected arguments: %s", strings.Join(fs.Args(), " "))
+	}
+	argv, err := mcpx.Command("--auth-refresh", authRefresh)
+	if err != nil {
+		return nil, false, err
+	}
+	c.AuthRefresh = argv
+	if c.AuthRefreshTimeout <= 0 {
+		return nil, false, fmt.Errorf("--auth-refresh-timeout must be positive")
 	}
 	if c.MaxOutputBytes <= 0 {
 		return nil, false, fmt.Errorf("--max-output must be positive")

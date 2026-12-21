@@ -19,8 +19,12 @@ type Config struct {
 	Region      string
 	Profile     string
 	CallTimeout time.Duration
-	Limits      script.Limits
-	MaxBody     int64
+	// AuthRefresh signs in again when credentials expire (argv); see
+	// caller.CLI.AuthRefresh.
+	AuthRefresh        []string
+	AuthRefreshTimeout time.Duration
+	Limits             script.Limits
+	MaxBody            int64
 }
 
 func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (*Config, bool, error) {
@@ -44,6 +48,9 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (*
 	fs.IntVar(&c.Limits.MaxPages, "max-pages", envInt("MAX_PAGES", d.MaxPages), "default page limit for paginate [AWS_MCP_MAX_PAGES]")
 	var maxBody int
 	fs.IntVar(&maxBody, "max-body", envInt("MAX_BODY", 1<<20), "bytes of a streamed body (S3 GetObject) returned [AWS_MCP_MAX_BODY]")
+	var authRefresh string
+	fs.StringVar(&authRefresh, "auth-refresh", env("AUTH_REFRESH", ""), `command that signs in again when a call fails because its credentials expired, as a JSON array, e.g. '["aws","sso","login"]'; it runs with AWS_PROFILE set to the call's profile, then the call is retried once; empty disables [AWS_MCP_AUTH_REFRESH]`)
+	fs.DurationVar(&c.AuthRefreshTimeout, "auth-refresh-timeout", envDur("AUTH_REFRESH_TIMEOUT", 5*time.Minute), "time limit for one run of --auth-refresh (it waits for the sign-in in the browser) [AWS_MCP_AUTH_REFRESH_TIMEOUT]")
 	fs.BoolVar(&version, "version", false, "print the version and exit")
 	fs.Usage = func() {
 		fmt.Fprintf(fs.Output(), "Usage: aws-mcp [flags]\n\nAn MCP server (stdio) for calling AWS APIs through the AWS CLI v2.\n\nFlags:\n")
@@ -54,6 +61,14 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (*
 	}
 	if fs.NArg() > 0 {
 		return nil, false, fmt.Errorf("unexpected arguments: %s", strings.Join(fs.Args(), " "))
+	}
+	argv, err := mcpx.Command("--auth-refresh", authRefresh)
+	if err != nil {
+		return nil, false, err
+	}
+	c.AuthRefresh = argv
+	if c.AuthRefreshTimeout <= 0 {
+		return nil, false, fmt.Errorf("--auth-refresh-timeout must be positive")
 	}
 	if maxSteps <= 0 || c.Limits.MaxOutputBytes <= 0 || c.Limits.MaxCalls <= 0 || c.Limits.MaxConcurrency <= 0 || c.Limits.MaxPages <= 0 || maxBody <= 0 {
 		return nil, false, fmt.Errorf("limits must be positive")

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"regexp"
@@ -44,7 +45,19 @@ type CLI struct {
 	// Env is appended to the inherited environment (tests use it).
 	Env []string
 
-	sem chan struct{}
+	// AuthRefresh is the command (argv) that signs in again when a call
+	// fails because its credentials have expired, e.g.
+	// ["aws", "sso", "login"]. Empty disables it. See refresh.go.
+	AuthRefresh []string
+	// AuthRefreshTimeout bounds one run of AuthRefresh. Zero means 5 minutes.
+	AuthRefreshTimeout time.Duration
+	// AuthRefreshOutput receives the command's stdout and stderr (the sign-in
+	// URL and code). Nil means os.Stderr: never the server's stdout, which
+	// carries the MCP protocol.
+	AuthRefreshOutput io.Writer
+
+	sem     chan struct{}
+	refresh *refresher
 }
 
 // NewCLI returns a CLI caller; zero fields take their documented defaults.
@@ -61,7 +74,14 @@ func NewCLI(c CLI) *CLI {
 	if c.MaxBodyBytes <= 0 {
 		c.MaxBodyBytes = 1 << 20
 	}
+	if c.AuthRefreshTimeout <= 0 {
+		c.AuthRefreshTimeout = 5 * time.Minute
+	}
+	if c.AuthRefreshOutput == nil {
+		c.AuthRefreshOutput = os.Stderr
+	}
 	c.sem = make(chan struct{}, c.MaxConcurrent)
+	c.refresh = &refresher{flights: map[string]*profileRefresh{}}
 	return &c
 }
 
@@ -107,8 +127,8 @@ func (c *CLI) Args(req *Request, params string) []string {
 	return args
 }
 
-// Call implements Caller.
-func (c *CLI) Call(ctx context.Context, req *Request) (json.RawMessage, error) {
+// callOnce runs the CLI for req once, without signing in again.
+func (c *CLI) callOnce(ctx context.Context, req *Request) (json.RawMessage, error) {
 	service := awsname.CLIService(req.Service)
 	op := awsname.CLIOperation(req.Operation)
 	apiErr := func(code, msg string) error {
@@ -313,7 +333,7 @@ var nameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 
 func validName(s string) bool { return nameRE.MatchString(s) }
 
-var awsErrorRE = regexp.MustCompile(`(?s)An error occurred \(([^)]+)\) when calling the (\w+) operation(?: \([^)]*\))?: (.*)`)
+var awsErrorRE = regexp.MustCompile(`(?s)An error occurred \(([^)]+)\) when calling the (\w+) operation(?: \([^)]*\))?:\s*(.*)`)
 
 // ParseCLIError turns the CLI's stderr into an APIError. Service errors look
 // like

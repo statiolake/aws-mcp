@@ -232,9 +232,68 @@ Every flag has an environment variable default.
 | `--concurrency` | `AWS_MCP_CONCURRENCY` | 8 | parallel CLI processes |
 | `--max-pages` | `AWS_MCP_MAX_PAGES` | 20 | default `paginate` page limit |
 | `--max-body` | `AWS_MCP_MAX_BODY` | 1048576 | bytes of an S3 `GetObject` body returned |
+| `--auth-refresh` | `AWS_MCP_AUTH_REFRESH` | none | command that signs in again when credentials expire, as a JSON array (below) |
+| `--auth-refresh-timeout` | `AWS_MCP_AUTH_REFRESH_TIMEOUT` | `5m` | per run of that command |
 
 Region and profile resolve as: per-client argument > tool argument > server
 flag > the CLI's own resolution (`AWS_REGION`, `AWS_PROFILE`, config files).
+
+### Signing in again when credentials expire
+
+With an SSO (IAM Identity Center) profile or `aws login`, the sign-in expires
+after some hours and every call fails until you sign in again. Give the server
+the command that signs in, and it runs it for you when that happens, like
+Claude Code's `awsAuthRefresh`:
+
+```sh
+claude mcp add aws -e AWS_PROFILE=my-sso-profile -- aws-mcp --auth-refresh '["aws","sso","login"]'
+```
+
+```json
+{
+  "mcpServers": {
+    "aws": {
+      "type": "stdio",
+      "command": "aws-mcp",
+      "args": ["--auth-refresh", "[\"aws\",\"sso\",\"login\"]"],
+      "env": { "AWS_PROFILE": "my-sso-profile" }
+    }
+  }
+}
+```
+
+The value is the command's argv as a JSON array (no shell), e.g.
+`["aws","sso","login","--profile","my-sso-profile"]` or `["aws","login"]`.
+There is no default: nothing opens a browser unless you configure it.
+
+When a call fails because its credentials have expired, the server
+
+1. runs the command once, with `AWS_PROFILE` set to the failed call's profile
+   when the call has one (a per-call `profile`, else `--profile`; otherwise the
+   inherited environment decides), so `["aws","sso","login"]` signs in the
+   profile that failed. `aws sso login` opens the browser and waits for you;
+   the command's output (including the sign-in URL and code) goes to the
+   server's stderr, never to stdout, which carries MCP, and it gets no stdin;
+2. retries the failed call **once**. Each call starts a new CLI process, which
+   reads the new token from the CLI's cache, so nothing else needs reloading.
+
+Calls that fail together (`aws.batch`, parallel tool calls) share one run of
+the command per profile, and calls that started before a run ended take its
+outcome instead of starting another: one browser window, not one per call.
+The command runs on its own clock (`--auth-refresh-timeout`), not the call's
+or the script's: if a tool call gives up waiting, the sign-in carries on and
+the error says to finish it and retry. If the command fails or times out, or
+the call is still expired afterwards, the tool result says so, with the
+command's output and the exact command to run yourself.
+
+"Expired" means precisely the CLI's messages for an expired or missing
+sign-in (`Error loading SSO Token`, `The SSO session associated with this
+profile has expired`, `Token has expired and refresh failed`, the `aws login`
+equivalents) and the service error codes `ExpiredToken` /
+`ExpiredTokenException` (and `InvalidGrantException` from SSO's
+`CreateToken`). `AccessDenied`, throttling, `Unable to locate credentials` and
+unknown profiles never trigger it. Without `--auth-refresh`, an expired call's
+error says how to sign in and how to turn this on.
 
 ## `aws-rds-mcp`: `rds_query(resource_arn, secret_arn, database, sql, parameters?, region?, profile?)`
 
@@ -254,7 +313,8 @@ read-only database user's secret. Two protections:
 
 Flags (environment defaults use the `AWS_RDS_MCP_` prefix): `--region`,
 `--profile`, `--aws-cli`, `--call-timeout` (default `1m`), `--max-output`
-(default 100000 bytes).
+(default 100000 bytes), and `--auth-refresh` / `--auth-refresh-timeout` as for
+`aws-mcp` (see "Signing in again when credentials expire").
 
 ## Examples
 
@@ -309,7 +369,7 @@ Layout:
 cmd/aws-mcp/        AWS API server: flags, tool definitions
 cmd/aws-rds-mcp/    RDS Data API server (rds_query)
 internal/mcpx/      helpers shared by both commands
-internal/caller/    Caller interface + AWS CLI backend
+internal/caller/    Caller interface + AWS CLI backend (+ sign-in refresh)
 internal/script/    Starlark runtime and the aws module
 internal/rdsdata/   rds_query: SQL guard + rolled-back Data API transaction
 internal/awsname/   boto3 / API / CLI name conversion
