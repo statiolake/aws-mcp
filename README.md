@@ -291,8 +291,10 @@ sign-in (`Error loading SSO Token`, `The SSO session associated with this
 profile has expired`, `Token has expired and refresh failed`, the `aws login`
 equivalents) and the service error codes `ExpiredToken` /
 `ExpiredTokenException` (and `InvalidGrantException` from SSO's
-`CreateToken`). `AccessDenied`, throttling, `Unable to locate credentials` and
-unknown profiles never trigger it. Without `--auth-refresh`, an expired call's
+`CreateToken`). `AccessDenied`, throttling, `RequestExpired` (also what a
+skewed clock gets), `Unable to locate credentials` and unknown profiles never
+trigger it. Calls on different profiles that expire together run the command
+once per profile, even when the profiles share one SSO session. Without `--auth-refresh`, an expired call's
 error says how to sign in and how to turn this on.
 
 ## `aws-rds-mcp`: `rds_query(resource_arn, secret_arn, database, sql, parameters?, region?, profile?)`

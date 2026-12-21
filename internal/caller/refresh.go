@@ -200,7 +200,9 @@ func (c *CLI) runRefresh(profile string, tail *tailBuffer) error {
 	cmd.WaitDelay = 2 * time.Second
 	fmt.Fprintf(c.AuthRefreshOutput, "aws-mcp: credentials expired; running %s%s\n", c.refreshCommandText(), profileNote(profile))
 	err := cmd.Run()
-	if err == nil {
+	if err == nil || errors.Is(err, exec.ErrWaitDelay) {
+		// ErrWaitDelay: the command succeeded, but something it started
+		// (a browser opened through xdg-open, say) still holds its output.
 		return nil
 	}
 	var why string

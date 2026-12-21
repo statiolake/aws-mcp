@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -275,4 +276,24 @@ func (s *syncBuffer) String() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.b.String()
+}
+
+// TestRefreshLeavesProcessBehind: a sign-in command that succeeds but leaves a
+// process holding its output (a browser started through xdg-open) succeeds.
+func TestRefreshLeavesProcessBehind(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("no sh")
+	}
+	f, marker := signInFake(t, fakeaws.Rule{})
+	var out syncBuffer
+	c := refreshCLI(f, &out, func(c *CLI) {
+		c.AuthRefresh = []string{"sh", "-c", `sleep 5 >&2 & touch "$1"`, "sh", marker}
+	})
+	start := time.Now()
+	if _, err := c.Call(context.Background(), &Request{Service: "sts", Operation: "GetCallerIdentity"}); err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(start) > 4*time.Second {
+		t.Fatalf("took %v", time.Since(start))
+	}
 }
