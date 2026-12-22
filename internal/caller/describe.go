@@ -1,10 +1,8 @@
 package caller
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"os"
 	"regexp"
 	"runtime"
@@ -20,22 +18,18 @@ import (
 //
 // i.e. every request member with a placeholder value of its type. The CLI
 // builds it from its bundled service model without calling AWS, so it needs
-// no credentials and always matches the installed CLI version.
+// no credentials. It is the answer that checkOperation got when the operation
+// was first used.
 func (c *CLI) Skeleton(ctx context.Context, service, operation string) (json.RawMessage, error) {
-	svc, op, err := c.cliNames(service, operation)
+	op, err := c.checkOperation(ctx, service, operation)
 	if err != nil {
 		return nil, err
 	}
-	stdout, stderr, err := c.run(ctx, []string{svc, op, "--generate-cli-skeleton", "input"}, nil)
-	if err != nil {
-		return nil, c.describeError(service, operation, stderr, err)
-	}
-	var buf bytes.Buffer
-	if err := json.Compact(&buf, bytes.TrimSpace(stdout.Bytes())); err != nil {
+	if op.skeleton == nil {
 		return nil, &APIError{Service: service, Operation: awsname.PascalOperation(operation), Code: CodeCLI,
-			Message: "the CLI printed an invalid skeleton: " + truncate(stdout.String(), 300)}
+			Message: "the AWS CLI has no input skeleton for an operation whose response is a stream; see the API reference for its parameters"}
 	}
-	return buf.Bytes(), nil
+	return op.skeleton, nil
 }
 
 // Help returns the CLI's reference page for the operation (aws <service>
@@ -51,7 +45,7 @@ func (c *CLI) Skeleton(ctx context.Context, service, operation string) (json.Raw
 // credentials). The SYNOPSIS and GLOBAL OPTIONS sections are dropped and
 // EXAMPLES is moved last.
 func (c *CLI) Help(ctx context.Context, service, operation string) (string, error) {
-	svc, op, err := c.cliNames(service, operation)
+	op, err := c.checkOperation(ctx, service, operation)
 	if err != nil {
 		return "", err
 	}
@@ -59,7 +53,7 @@ func (c *CLI) Help(ctx context.Context, service, operation string) (string, erro
 	if runtime.GOOS != "windows" {
 		env = append(env, "PAGER=cat", "MANPAGER=cat", "GROFF_NO_SGR=1")
 	}
-	stdout, stderr, err := c.run(ctx, []string{svc, op, "help"}, env)
+	stdout, stderr, err := c.run(ctx, []string{op.service, op.name, "help"}, env)
 	if err != nil {
 		if strings.Contains(stderr, "groff") {
 			stderr += " (the AWS CLI needs groff or mandoc installed to render help)"
@@ -67,15 +61,6 @@ func (c *CLI) Help(ctx context.Context, service, operation string) (string, erro
 		return "", c.describeError(service, operation, stderr, err)
 	}
 	return TrimHelp(stdout.String()), nil
-}
-
-func (c *CLI) cliNames(service, operation string) (string, string, error) {
-	svc, op := awsname.CLIService(service), awsname.CLIOperation(operation)
-	if !validName(svc) || !validName(op) {
-		return "", "", &APIError{Service: service, Operation: operation, Code: CodeInvalidOperation,
-			Message: fmt.Sprintf("invalid service or operation name %q %q", service, operation)}
-	}
-	return svc, op, nil
 }
 
 func (c *CLI) describeError(service, operation, stderr string, err error) error {

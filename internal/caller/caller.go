@@ -23,9 +23,9 @@ type Request struct {
 	// Params is the request as a JSON object in the API's own shape
 	// (PascalCase keys as in boto3). Nil or empty means no parameters.
 	Params json.RawMessage
-	// Region and Profile override the backend's defaults when non-empty.
-	Region  string
-	Profile string
+	// Region overrides the backend's default when non-empty. The profile is
+	// not part of a request: it belongs to the backend (see boundary.go).
+	Region string
 }
 
 // Caller performs AWS API calls. Implementations must be safe for concurrent
@@ -58,8 +58,8 @@ const (
 	CodeTimeout          = "Timeout"           // the call exceeded its time limit
 	CodeCallLimit        = "CallLimitExceeded" // the script used up its API call budget
 	CodeNoCredentials    = "NoCredentials"     // the CLI found no credentials
-	CodeInvalidOperation = "InvalidOperation"  // unknown service or operation
-	CodeInvalidRequest   = "InvalidRequest"    // malformed request (bad JSON etc.)
+	CodeInvalidOperation = "InvalidOperation"  // not an API operation of the CLI
+	CodeInvalidRequest   = "InvalidRequest"    // malformed request (bad JSON, bad region etc.)
 )
 
 func (e *APIError) Error() string {

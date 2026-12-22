@@ -22,15 +22,18 @@ import (
 //
 //	aws <service> <operation> --cli-input-json <params> --output json --no-paginate ...
 //
-// Every CLI operation accepts --cli-input-json, so any API operation of any
-// service is reachable, and credentials are resolved by the CLI exactly as
-// for interactive use (profiles, SSO, environment, IMDS, ...).
+// Every CLI operation accepts --cli-input-json (except those whose response is
+// a stream), so the API operations of every service are reachable, and nothing
+// else is (see boundary.go). Credentials are resolved by the CLI exactly as for
+// interactive use (profiles, SSO, environment, IMDS, ...).
 type CLI struct {
 	// Path to the aws executable. Default "aws" (looked up in PATH).
 	Path string
-	// Region and Profile are used when a Request leaves them empty. Empty
-	// means the CLI's own resolution (AWS_REGION, AWS_PROFILE, config files).
-	Region  string
+	// Region is used when a Request leaves it empty. Empty means the CLI's own
+	// resolution (AWS_REGION, config files).
+	Region string
+	// Profile is the profile of every call. Empty means the CLI's own
+	// resolution (AWS_PROFILE, else the default credentials).
 	Profile string
 	// Timeout bounds each call. Zero means no limit beyond the context.
 	Timeout time.Duration
@@ -56,8 +59,9 @@ type CLI struct {
 	// carries the MCP protocol.
 	AuthRefreshOutput io.Writer
 
-	sem     chan struct{}
-	refresh *refresher
+	sem        chan struct{}
+	refresh    *refresher
+	operations *operations
 }
 
 // NewCLI returns a CLI caller; zero fields take their documented defaults.
@@ -81,7 +85,8 @@ func NewCLI(c CLI) *CLI {
 		c.AuthRefreshOutput = os.Stderr
 	}
 	c.sem = make(chan struct{}, c.MaxConcurrent)
-	c.refresh = &refresher{flights: map[string]*profileRefresh{}}
+	c.refresh = &refresher{}
+	c.operations = &operations{}
 	return &c
 }
 
@@ -99,43 +104,40 @@ var streamingOutputs = map[string]string{
 // argument to 128 KiB).
 const inlineParamLimit = 64 << 10
 
-// Args returns the CLI arguments for req, excluding any streaming output file
-// name. It is exported for tests and debugging.
-func (c *CLI) Args(req *Request, params string) []string {
+// args returns the CLI arguments for op, excluding any streaming output file
+// name.
+func (c *CLI) args(op *operation, region, params string) []string {
 	args := []string{
-		awsname.CLIService(req.Service),
-		awsname.CLIOperation(req.Operation),
+		op.service, op.name,
 		"--cli-input-json", params,
 		"--output", "json",
 		"--no-paginate",
 		"--no-cli-pager",
 		"--cli-binary-format", "raw-in-base64-out",
 	}
-	region, profile := req.Region, req.Profile
 	if region == "" {
 		region = c.Region
-	}
-	if profile == "" {
-		profile = c.Profile
 	}
 	if region != "" {
 		args = append(args, "--region", region)
 	}
-	if profile != "" {
-		args = append(args, "--profile", profile)
+	if c.Profile != "" {
+		args = append(args, "--profile", c.Profile)
 	}
 	return args
 }
 
 // callOnce runs the CLI for req once, without signing in again.
 func (c *CLI) callOnce(ctx context.Context, req *Request) (json.RawMessage, error) {
-	service := awsname.CLIService(req.Service)
-	op := awsname.CLIOperation(req.Operation)
 	apiErr := func(code, msg string) error {
 		return &APIError{Service: req.Service, Operation: awsname.PascalOperation(req.Operation), Code: code, Message: msg}
 	}
-	if !validName(service) || !validName(op) {
-		return nil, apiErr(CodeInvalidOperation, fmt.Sprintf("invalid service or operation name %q %q", req.Service, req.Operation))
+	if err := checkRegion(req.Region); err != nil {
+		return nil, apiErr(CodeInvalidRequest, err.Error())
+	}
+	op, err := c.checkOperation(ctx, req.Service, req.Operation)
+	if err != nil {
+		return nil, err
 	}
 
 	params := "{}"
@@ -144,8 +146,12 @@ func (c *CLI) callOnce(ctx context.Context, req *Request) (json.RawMessage, erro
 		if err := json.Compact(&buf, req.Params); err != nil {
 			return nil, apiErr(CodeInvalidRequest, "params are not valid JSON: "+err.Error())
 		}
-		if buf.Len() == 0 || buf.Bytes()[0] != '{' {
+		var members map[string]json.RawMessage
+		if err := json.Unmarshal(buf.Bytes(), &members); err != nil {
 			return nil, apiErr(CodeInvalidRequest, "params must be a JSON object")
+		}
+		if err := op.checkParams(members); err != nil {
+			return nil, apiErr(CodeParamValidation, err.Error())
 		}
 		params = buf.String()
 	}
@@ -172,8 +178,8 @@ func (c *CLI) callOnce(ctx context.Context, req *Request) (json.RawMessage, erro
 		params = "file://" + f.Name()
 	}
 
-	args := c.Args(req, params)
-	bodyMember, streaming := streamingOutputs[service+" "+op]
+	args := c.args(op, req.Region, params)
+	bodyMember, streaming := streamingOutputs[op.service+" "+op.name]
 	var outFile string
 	if streaming {
 		f, err := os.CreateTemp("", "aws-mcp-body-*")
@@ -328,10 +334,6 @@ func readFull(f *os.File, buf []byte) (int, error) {
 	}
 	return n, nil
 }
-
-var nameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
-
-func validName(s string) bool { return nameRE.MatchString(s) }
 
 var awsErrorRE = regexp.MustCompile(`(?s)An error occurred \(([^)]+)\) when calling the (\w+) operation(?: \([^)]*\))?:\s*(.*)`)
 

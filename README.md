@@ -122,13 +122,13 @@ env = { AWS_PROFILE = "db-readonly" }
 
 ## Tools of `aws-mcp`
 
-### `run_script(script, region?, profile?)`
+### `run_script(script, region?)`
 
 Runs a Starlark script. The scripting API:
 
 | | |
 |---|---|
-| `aws.client(service, region=None, profile=None)` | a client; `service` is the boto3 name (`"ec2"`, `"s3"`, `"logs"`, ...) |
+| `aws.client(service, region=None)` | a client; `service` is the boto3 name (`"ec2"`, `"s3"`, `"logs"`, ...) |
 | `client.describe_instances(**params)` | any operation in snake_case; keyword arguments are the API's PascalCase parameters, as in boto3; returns the response as dicts/lists |
 | `client.call("DescribeInstances", **params)` | the same with the operation name as a string (any spelling) |
 | `client.paginate("list_objects_v2", **params)` | list of pages, following `NextToken` / `Marker` / `ContinuationToken` / `LastEvaluatedKey` / ...; `_max_pages=N`, and `_input_token=` / `_output_token=` for unusual APIs |
@@ -145,7 +145,7 @@ Limits per script (all configurable): 10 000 000 execution steps, 2 minutes of
 wall time, 100 000 bytes of output (the rest is cut with a notice), 100 AWS
 calls (each page counts).
 
-### `call_aws(service, operation, params?, region?, profile?)`
+### `call_aws(service, operation, params?, region?)`
 
 One call, JSON in and out:
 `{"service": "ec2", "operation": "DescribeVpcs", "params": {"VpcIds": ["vpc-1"]}}`.
@@ -193,19 +193,59 @@ CLI to get it):
   `aws bedrock-agent list-agents` (snake_case / PascalCase → the CLI's
   kebab-case; only three boto3 names differ from the CLI's: `s3` → `s3api`,
   `config` → `configservice`, `codedeploy` → `deploy`);
-- `describe_aws_operation` reads parameters from the CLI's own model.
+- `describe_aws_operation` reads parameters from the CLI's own model, and
+  whether a name is an API operation at all is asked of the CLI too.
 
 A test (`TestUnknownServiceEndToEnd`) drives a made-up `quantum-ledger`
 service through `run_script`, `call_aws` and `describe_aws_operation` down to
 the fake CLI.
 
+## The AWS profile is the boundary
+
+A server runs with one AWS profile, and the person who starts it decides which:
+`--profile`, or `AWS_PROFILE` in the server's environment. No tool of either
+server and nothing in a script takes a profile; a call that sends one anyway is
+refused and told so, not run on the server's profile instead. For two profiles,
+start two servers and let the client's permissions decide which one the agent
+may use, and when:
+
+```sh
+claude mcp add aws-dev -e AWS_PROFILE=dev -- aws-mcp
+claude mcp add aws-prod-readonly -e AWS_PROFILE=prod-readonly -- aws-mcp
+```
+
+Nothing else a caller sends is a way around it:
+
+- Service, operation and region must look like names, so none can be a CLI
+  option such as `--profile=...` or `--endpoint-url=...`.
+- Only API operations run. The CLI is asked for an operation's input skeleton
+  before its first call, and only API operations have one; `configure`,
+  `sso login`, `s3 cp` and the like are refused.
+- A name defined in the CLI's alias file (`~/.aws/cli/alias`) is refused: an
+  alias can run any command with any profile. If one of your aliases has the
+  name of a real service or operation, rename it to use that operation here.
+- Parameters are one JSON document in which the CLI takes every value
+  literally: `file://...` is a string, not the file.
+
+What the boundary does not cover:
+
+- Whoever can edit the MCP configuration can start another server with another
+  profile, and an agent that can run commands or read `~/.aws` on the same
+  machine does not need this server. Restrict that in the agent.
+- What the profile itself may do. The response of `sts:AssumeRole` or
+  `iam:CreateAccessKey`, or a secret that holds keys, contains usable
+  credentials. No call through this server can use them, but a program
+  elsewhere can: deny such actions in IAM.
+- Credentials in the server's environment. The CLI prefers `AWS_ACCESS_KEY_ID`
+  over `AWS_PROFILE`, but not over `--profile`.
+
 ## Permissions
 
-`aws-mcp` does not restrict what `run_script` and `call_aws` do: any
-operation runs that the CLI's credentials are allowed to perform, writes and
-deletes included. Restrict agents with IAM. To keep them read-only, run the
-server with a profile whose role has the `ReadOnlyAccess` managed policy (or a
-narrower policy of your own):
+`aws-mcp` does not restrict what the API operations that `run_script` and
+`call_aws` run may do: any of them runs that the profile's credentials are
+allowed to perform, writes and deletes included. Restrict agents with IAM. To
+keep them read-only, run the server with a profile whose role has the
+`ReadOnlyAccess` managed policy (or a narrower policy of your own):
 
 ```sh
 claude mcp add aws -e AWS_PROFILE=readonly -- aws-mcp
@@ -222,7 +262,7 @@ Every flag has an environment variable default.
 | Flag | Env | Default | |
 |---|---|---|---|
 | `--region` | `AWS_MCP_REGION` | CLI's own | default region |
-| `--profile` | `AWS_MCP_PROFILE` | CLI's own | default profile |
+| `--profile` | `AWS_MCP_PROFILE` | CLI's own | the profile of every call |
 | `--aws-cli` | `AWS_MCP_AWS_CLI` | `aws` | path to the AWS CLI v2 |
 | `--call-timeout` | `AWS_MCP_CALL_TIMEOUT` | `1m` | per AWS call |
 | `--script-timeout` | `AWS_MCP_SCRIPT_TIMEOUT` | `2m` | per script |
@@ -235,8 +275,12 @@ Every flag has an environment variable default.
 | `--auth-refresh` | `AWS_MCP_AUTH_REFRESH` | none | command that signs in again when credentials expire, as a JSON array (below) |
 | `--auth-refresh-timeout` | `AWS_MCP_AUTH_REFRESH_TIMEOUT` | `5m` | per run of that command |
 
-Region and profile resolve as: per-client argument > tool argument > server
-flag > the CLI's own resolution (`AWS_REGION`, `AWS_PROFILE`, config files).
+The region resolves as: `aws.client` argument > tool argument > `--region` >
+`AWS_MCP_REGION` > the CLI's own resolution (`AWS_REGION`, config files).
+
+The profile is the server's and resolves as: `--profile` > `AWS_MCP_PROFILE` >
+the CLI's own resolution (`AWS_PROFILE`, else the default credentials). No call
+can change it (see "The AWS profile is the boundary").
 
 ### Signing in again when credentials expire
 
@@ -268,18 +312,18 @@ There is no default: nothing opens a browser unless you configure it.
 
 When a call fails because its credentials have expired, the server
 
-1. runs the command once, with `AWS_PROFILE` set to the failed call's profile
-   when the call has one (a per-call `profile`, else `--profile`; otherwise the
-   inherited environment decides), so `["aws","sso","login"]` signs in the
-   profile that failed. `aws sso login` opens the browser and waits for you;
-   the command's output (including the sign-in URL and code) goes to the
-   server's stderr, never to stdout, which carries MCP, and it gets no stdin;
+1. runs the command once, with `AWS_PROFILE` set to `--profile` when the server
+   was given one (otherwise the inherited environment decides), so
+   `["aws","sso","login"]` signs in the server's profile. `aws sso login` opens
+   the browser and waits for you; the command's output (including the sign-in
+   URL and code) goes to the server's stderr, never to stdout, which carries
+   MCP, and it gets no stdin;
 2. retries the failed call **once**. Each call starts a new CLI process, which
    reads the new token from the CLI's cache, so nothing else needs reloading.
 
 Calls that fail together (`aws.batch`, parallel tool calls) share one run of
-the command per profile, and calls that started before a run ended take its
-outcome instead of starting another: one browser window, not one per call.
+the command, and calls that started before a run ended take its outcome
+instead of starting another: one browser window, not one per call.
 The command runs on its own clock (`--auth-refresh-timeout`), not the call's
 or the script's: if a tool call gives up waiting, the sign-in carries on and
 the error says to finish it and retry. If the command fails or times out, or
@@ -293,11 +337,10 @@ equivalents) and the service error codes `ExpiredToken` /
 `ExpiredTokenException` (and `InvalidGrantException` from SSO's
 `CreateToken`). `AccessDenied`, throttling, `RequestExpired` (also what a
 skewed clock gets), `Unable to locate credentials` and unknown profiles never
-trigger it. Calls on different profiles that expire together run the command
-once per profile, even when the profiles share one SSO session. Without `--auth-refresh`, an expired call's
-error says how to sign in and how to turn this on.
+trigger it. Without `--auth-refresh`, an expired call's error says how to sign
+in and how to turn this on.
 
-## `aws-rds-mcp`: `rds_query(resource_arn, secret_arn, database, sql, parameters?, region?, profile?)`
+## `aws-rds-mcp`: `rds_query(resource_arn, secret_arn, database, sql, parameters?, region?)`
 
 Read-only SQL on Aurora / RDS through the
 [RDS Data API](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/data-api.html),
@@ -314,7 +357,8 @@ read-only database user's secret. Two protections:
 `{"columns", "records", "numberOfRecords", "rolledBack"}`.
 
 Flags (environment defaults use the `AWS_RDS_MCP_` prefix): `--region`,
-`--profile`, `--aws-cli`, `--call-timeout` (default `1m`), `--max-output`
+`--profile` (the profile of every query, see "The AWS profile is the
+boundary"), `--aws-cli`, `--call-timeout` (default `1m`), `--max-output`
 (default 100000 bytes), and `--auth-refresh` / `--auth-refresh-timeout` as for
 `aws-mcp` (see "Signing in again when credentials expire").
 
@@ -348,6 +392,8 @@ aws.client("s3").get_object(Bucket="my-bucket", Key="config.json")["Body"]
 ## Limitations
 
 - Each call costs one CLI start-up (~0.3–1 s); use `aws.batch` to overlap them.
+  The first call of an operation in the life of a server costs one more, for
+  the check that it is an API operation.
 - `paginate` recognises continuation tokens by name (botocore's paginator
   models are not visible through the CLI); pass `_input_token`/`_output_token`
   for APIs it does not know.
@@ -371,7 +417,8 @@ Layout:
 cmd/aws-mcp/        AWS API server: flags, tool definitions
 cmd/aws-rds-mcp/    RDS Data API server (rds_query)
 internal/mcpx/      helpers shared by both commands
-internal/caller/    Caller interface + AWS CLI backend (+ sign-in refresh)
+internal/caller/    Caller interface + AWS CLI backend (+ what may reach the
+                    CLI's command line, + sign-in refresh)
 internal/script/    Starlark runtime and the aws module
 internal/rdsdata/   rds_query: SQL guard + rolled-back Data API transaction
 internal/awsname/   boto3 / API / CLI name conversion

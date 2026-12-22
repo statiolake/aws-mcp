@@ -76,6 +76,10 @@ func TestSkeletonAndHelp(t *testing.T) {
 	}
 
 	var ae *APIError
+	// A stream's operation has no skeleton to show.
+	if _, err := c.Skeleton(ctx, "s3", "GetObject"); !errors.As(err, &ae) || !strings.Contains(ae.Message, "response is a stream") {
+		t.Fatalf("streaming op: %v", err)
+	}
 	if _, err := c.Skeleton(ctx, "widgets", "DeleteWidget"); !errors.As(err, &ae) || ae.Code != CodeInvalidOperation {
 		t.Fatalf("unknown op: %v", err)
 	}

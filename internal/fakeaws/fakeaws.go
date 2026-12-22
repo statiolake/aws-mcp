@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -42,8 +43,13 @@ type Rule struct {
 	Body string `json:"body,omitempty"`
 	// Echo prints {"input":..., "region":..., "profile":...} instead of Stdout.
 	Echo bool `json:"echo,omitempty"`
-	// Skeleton is printed for --generate-cli-skeleton input.
+	// Skeleton is printed for --generate-cli-skeleton input; nil prints one with
+	// a made-up parameter.
 	Skeleton any `json:"skeleton,omitempty"`
+	// NotAPI makes the rule a command that is not an API operation (configure
+	// list-profiles, sso login as a caller would send it): like the CLI's own, it
+	// refuses --generate-cli-skeleton and --cli-input-json.
+	NotAPI bool `json:"not_api,omitempty"`
 	// Help is printed for "aws <service> <operation> help", but only when
 	// PAGER is cat (the real CLI would otherwise start less) and AWS_PROFILE
 	// is unset.
@@ -139,14 +145,15 @@ func run(args []string) int {
 		} else {
 			fmt.Print(rule.Help)
 		}
+	} else if rule.NotAPI && (skeleton != "" || rawInput != "") {
+		fmt.Fprintln(os.Stderr, "\naws: [ERROR]: An error occurred (ParamValidation): Unknown options: "+strings.Join(args[2:4], ", "))
+		code = 252
 	} else if skeleton != "" {
-		if rule.Skeleton == nil || skeleton != "input" {
-			fmt.Fprintln(os.Stderr, "fakeaws: no skeleton")
-			code = 255
-		} else {
-			b, _ := json.MarshalIndent(rule.Skeleton, "", "    ")
-			os.Stdout.Write(append(b, '\n'))
+		if rule.Skeleton == nil {
+			rule.Skeleton = map[string]any{"MadeUpParameter": ""}
 		}
+		b, _ := json.MarshalIndent(rule.Skeleton, "", "    ")
+		os.Stdout.Write(append(b, '\n'))
 	} else {
 		if rule.SleepMS > 0 {
 			time.Sleep(time.Duration(rule.SleepMS) * time.Millisecond)
@@ -202,6 +209,9 @@ next:
 		r := &rules[i]
 		if r.Service != inv.Service || r.Operation != inv.Operation {
 			continue
+		}
+		if slices.Contains(inv.Args, "--generate-cli-skeleton") {
+			return r // the conditions below are about calls
 		}
 		if r.Region != "" && r.Region != inv.Region {
 			continue
@@ -272,6 +282,19 @@ func New(t testing.TB, rules []Rule) *Fake {
 		log:  lp,
 		t:    t,
 	}
+}
+
+// Calls returns the logged runs that did something: not those that asked for a
+// skeleton or for help.
+func (f *Fake) Calls() []Invocation {
+	f.t.Helper()
+	var out []Invocation
+	for _, inv := range f.Invocations() {
+		if !slices.Contains(inv.Args, "--generate-cli-skeleton") && !slices.Contains(inv.Args, "help") {
+			out = append(out, inv)
+		}
+	}
+	return out
 }
 
 // Invocations returns every logged run so far, in completion order.

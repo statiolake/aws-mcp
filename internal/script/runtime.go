@@ -75,10 +75,9 @@ type Runner struct {
 	Limits Limits
 }
 
-// Env is per-run context: the default region and profile for aws.client.
+// Env is per-run context: the default region for aws.client.
 type Env struct {
-	Region  string
-	Profile string
+	Region string
 }
 
 // Result is the outcome of one script.

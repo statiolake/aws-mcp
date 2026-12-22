@@ -21,7 +21,6 @@ type Query struct {
 	// Data API fields by JSON type) or a raw Data API SqlParameter list.
 	Parameters json.RawMessage
 	Region     string
-	Profile    string
 }
 
 // Column describes one result column.
@@ -66,7 +65,7 @@ func (r *Runner) Run(ctx context.Context, q Query) (*Result, error) {
 		if err != nil {
 			return nil, err
 		}
-		return r.Caller.Call(ctx, &caller.Request{Service: "rds-data", Operation: op, Params: b, Region: q.Region, Profile: q.Profile})
+		return r.Caller.Call(ctx, &caller.Request{Service: "rds-data", Operation: op, Params: b, Region: q.Region})
 	}
 
 	begin, err := call(ctx, "BeginTransaction", map[string]any{

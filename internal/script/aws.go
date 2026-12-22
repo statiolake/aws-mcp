@@ -16,31 +16,32 @@ import (
 )
 
 func (st *run) awsModule() *starlarkstruct.Module {
-	optStr := func(s string) starlark.Value {
-		if s == "" {
-			return starlark.None
-		}
-		return starlark.String(s)
-	}
 	return &starlarkstruct.Module{
 		Name: "aws",
 		Members: starlark.StringDict{
 			"client":   starlark.NewBuiltin("aws.client", st.builtinClient),
 			"batch":    starlark.NewBuiltin("aws.batch", st.builtinBatch),
 			"try_call": starlark.NewBuiltin("aws.try_call", st.builtinTryCall),
-			"region":   optStr(st.env.Region),
-			"profile":  optStr(st.env.Profile),
+			"region":   optString(st.env.Region),
 		},
 	}
 }
 
 func (st *run) builtinClient(_ *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	for _, kv := range kwargs {
+		if name, _ := starlark.AsString(kv[0]); caller.NamesProfile(name) {
+			return nil, fmt.Errorf("%s: %s", b.Name(), caller.ProfileRefused)
+		}
+	}
+	if len(args) > 2 { // (service, region, profile)
+		return nil, fmt.Errorf("%s: a third argument would be a profile: %s", b.Name(), caller.ProfileRefused)
+	}
 	var service string
-	var region, profile starlark.Value = starlark.None, starlark.None
-	if err := starlark.UnpackArgs(b.Name(), args, kwargs, "service", &service, "region?", &region, "profile?", &profile); err != nil {
+	var region starlark.Value = starlark.None
+	if err := starlark.UnpackArgs(b.Name(), args, kwargs, "service", &service, "region?", &region); err != nil {
 		return nil, err
 	}
-	c := &client{run: st, service: strings.TrimSpace(service), region: st.env.Region, profile: st.env.Profile}
+	c := &client{run: st, service: strings.TrimSpace(service), region: st.env.Region}
 	if c.service == "" {
 		return nil, fmt.Errorf("%s: service name is empty", b.Name())
 	}
@@ -48,11 +49,6 @@ func (st *run) builtinClient(_ *starlark.Thread, b *starlark.Builtin, args starl
 		c.region = string(s)
 	} else if region != starlark.None {
 		return nil, fmt.Errorf("%s: region must be a string or None", b.Name())
-	}
-	if s, ok := profile.(starlark.String); ok {
-		c.profile = string(s)
-	} else if profile != starlark.None {
-		return nil, fmt.Errorf("%s: profile must be a string or None", b.Name())
 	}
 	return c, nil
 }
@@ -79,7 +75,7 @@ func (st *run) rawCall(c *client, op string, params []byte) (json.RawMessage, er
 		return nil, err
 	}
 	return st.r.Caller.Call(st.ctx, &caller.Request{
-		Service: c.service, Operation: op, Params: params, Region: c.region, Profile: c.profile,
+		Service: c.service, Operation: op, Params: params, Region: c.region,
 	})
 }
 
@@ -167,7 +163,7 @@ func (st *run) builtinBatch(_ *starlark.Thread, b *starlark.Builtin, args starla
 			defer wg.Done()
 			defer func() { <-sem }()
 			raws[i], errs[i] = st.r.Caller.Call(st.ctx, &caller.Request{
-				Service: j.c.service, Operation: j.op, Params: j.params, Region: j.c.region, Profile: j.c.profile,
+				Service: j.c.service, Operation: j.op, Params: j.params, Region: j.c.region,
 			})
 		}()
 	}
@@ -237,9 +233,9 @@ func (st *run) builtinTryCall(thread *starlark.Thread, b *starlark.Builtin, args
 // client is the value returned by aws.client(...). Any attribute that is not
 // one of its fixed members is an API operation.
 type client struct {
-	run             *run
-	service         string
-	region, profile string
+	run     *run
+	service string
+	region  string
 }
 
 var _ starlark.HasAttrs = (*client)(nil)
@@ -249,9 +245,6 @@ func (c *client) String() string {
 	if c.region != "" {
 		s += " region=" + c.region
 	}
-	if c.profile != "" {
-		s += " profile=" + c.profile
-	}
 	return s + ">"
 }
 func (c *client) Type() string          { return "aws.client" }
@@ -259,7 +252,7 @@ func (c *client) Freeze()               {}
 func (c *client) Truth() starlark.Bool  { return true }
 func (c *client) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable: aws.client") }
 
-var clientFixed = []string{"call", "paginate", "profile", "region", "service"}
+var clientFixed = []string{"call", "paginate", "region", "service"}
 
 func (c *client) AttrNames() []string {
 	n := append([]string(nil), clientFixed...)
@@ -274,7 +267,8 @@ func (c *client) Attr(name string) (starlark.Value, error) {
 	case "region":
 		return optString(c.region), nil
 	case "profile":
-		return optString(c.profile), nil
+		// Not an operation, although any other name would be one.
+		return nil, fmt.Errorf("%s: %s", c, caller.ProfileRefused)
 	case "call":
 		return starlark.NewBuiltin(c.service+".call", c.builtinCall), nil
 	case "paginate":

@@ -19,7 +19,6 @@ type RDSQueryInput struct {
 	SQL         string `json:"sql" jsonschema:"one read statement: SELECT, WITH, SHOW, EXPLAIN or DESCRIBE; use :name placeholders"`
 	Parameters  any    `json:"parameters,omitempty" jsonschema:"values for :name placeholders as {name: value}, or a raw Data API parameter list"`
 	Region      string `json:"region,omitempty" jsonschema:"region override"`
-	Profile     string `json:"profile,omitempty" jsonschema:"AWS profile override"`
 }
 
 func newServer(cfg *Config, backend caller.Caller) *mcp.Server {
@@ -28,8 +27,9 @@ func newServer(cfg *Config, backend caller.Caller) *mcp.Server {
 			AuthRefresh: cfg.AuthRefresh, AuthRefreshTimeout: cfg.AuthRefreshTimeout})
 	}
 	srv := mcp.NewServer(&mcp.Implementation{Name: "aws-rds-mcp", Version: mcpx.BuildVersion(version)}, &mcp.ServerOptions{
-		Instructions: "Use rds_query for read-only SQL on Aurora/RDS clusters through the RDS Data API. Statements always run in a transaction that is rolled back.",
+		Instructions: "Use rds_query for read-only SQL on Aurora/RDS clusters through the RDS Data API. Statements always run in a transaction that is rolled back. The AWS profile is fixed by the person who starts this server and cannot be chosen per call.",
 	})
+	srv.AddReceivingMiddleware(mcpx.RefuseProfile)
 	rds := &rdsdata.Runner{Caller: backend, SetReadOnlyTxn: true}
 	openWorld := true
 	notDestructive := false
@@ -49,7 +49,7 @@ func newServer(cfg *Config, backend caller.Caller) *mcp.Server {
 		}
 		res, err := rds.Run(ctx, rdsdata.Query{
 			ResourceARN: in.ResourceARN, SecretARN: in.SecretARN, Database: in.Database,
-			SQL: in.SQL, Parameters: params, Region: in.Region, Profile: in.Profile,
+			SQL: in.SQL, Parameters: params, Region: in.Region,
 		})
 		if err != nil {
 			msg := mcpx.ErrorText(err)

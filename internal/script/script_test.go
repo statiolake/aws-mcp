@@ -59,7 +59,7 @@ func TestCallMapping(t *testing.T) {
 		return `{"Reservations":[{"Instances":[{"InstanceId":"i-1","State":{"Name":"running"}}]}]}`, nil
 	}}
 	res := runScript(t, rec, Limits{}, `
-ec2 = aws.client("ec2", profile="dev")
+ec2 = aws.client("ec2")
 r = ec2.describe_instances(Filters=[{"Name": "instance-state-name", "Values": ["running"]}], MaxResults=100)
 print(r["Reservations"][0]["Instances"][0]["InstanceId"])
 other = aws.client("s3", region="us-west-2")
@@ -74,7 +74,7 @@ other.call("ListBuckets")
 		t.Fatalf("reqs = %d", len(rec.reqs))
 	}
 	r0 := rec.reqs[0]
-	if r0.Service != "ec2" || r0.Operation != "describe_instances" || r0.Region != "ap-northeast-1" || r0.Profile != "dev" {
+	if r0.Service != "ec2" || r0.Operation != "describe_instances" || r0.Region != "ap-northeast-1" {
 		t.Fatalf("req0 = %+v", r0)
 	}
 	if string(r0.Params) != `{"Filters":[{"Name":"instance-state-name","Values":["running"]}],"MaxResults":100}` {
@@ -93,6 +93,48 @@ func TestPositionalArgsRejected(t *testing.T) {
 	res := runScript(t, &recorder{}, Limits{}, `aws.client("ec2").describe_instances(["i-1"])`)
 	if res.Err == nil || !strings.Contains(res.Err.Error(), "keyword arguments") {
 		t.Fatalf("err = %v", res.Err)
+	}
+}
+
+// TestProfileRefused: a script cannot choose the profile, and is told so rather
+// than having it ignored.
+func TestProfileRefused(t *testing.T) {
+	for _, src := range []string{
+		`aws.client("ec2", profile="admin").describe_vpcs()`,
+		`aws.client("ec2", profile=None).describe_vpcs()`,
+		`aws.client("ec2", region="us-east-1", profile_name="admin").describe_vpcs()`,
+		`aws.client("ec2", aws_profile="admin").describe_vpcs()`,
+		`aws.client("ec2", None, "admin").describe_vpcs()`,
+		`aws.try_call(aws.client, "ec2", profile="admin")`,
+		`aws.client("ec2").profile`,
+	} {
+		rec := &recorder{}
+		res := runScript(t, rec, Limits{}, src)
+		if res.Err == nil || !strings.Contains(res.Err.Error(), caller.ProfileRefused) {
+			t.Errorf("%s: err = %v", src, res.Err)
+		}
+		if len(rec.reqs) != 0 {
+			t.Errorf("%s: reached the backend: %+v", src, rec.reqs)
+		}
+	}
+	// These never took a profile and refuse it like any unknown name.
+	for _, src := range []string{
+		`aws.profile`,
+		`aws.batch([(aws.client("ec2"), "describe_vpcs")], profile="admin")`,
+		`c = aws.client("ec2")
+c.profile = "admin"
+c.describe_vpcs()`,
+	} {
+		rec := &recorder{}
+		res := runScript(t, rec, Limits{}, src)
+		if res.Err == nil || !strings.Contains(res.Err.Error(), "profile") || len(rec.reqs) != 0 {
+			t.Errorf("%s: err = %v, requests = %+v", src, res.Err, rec.reqs)
+		}
+	}
+	res := runScript(t, &recorder{}, Limits{}, `"profile" in dir(aws.client("ec2")), "profile" in dir(aws)`)
+	mustOK(t, res)
+	if res.Output != "[false,false]\n" {
+		t.Errorf("profile listed: %s", res.Output)
 	}
 }
 
@@ -376,7 +418,7 @@ _, err = aws.try_call(aws.client("iam").get_role, RoleName="x")
 	if res.Output != `{"ids":["i-1","i-2"],"account":"123456789012","err":"NoSuchEntity"}`+"\n" {
 		t.Fatalf("output = %q", res.Output)
 	}
-	inv := f.Invocations()
+	inv := f.Calls()
 	if len(inv) != 5 {
 		t.Fatalf("invocations = %d", len(inv))
 	}

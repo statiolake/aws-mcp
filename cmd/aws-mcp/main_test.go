@@ -103,7 +103,7 @@ func fakeServer(t *testing.T, args ...string) (*mcp.ClientSession, *fakeaws.Fake
 	t.Helper()
 	f := fakeaws.New(t, fakeRules)
 	cfg := testConfig(t, args...)
-	backend := caller.NewCLI(caller.CLI{Path: f.Path, Env: f.Env, Region: cfg.Region, Timeout: 10 * time.Second})
+	backend := caller.NewCLI(caller.CLI{Path: f.Path, Env: f.Env, Region: cfg.Region, Profile: cfg.Profile, Timeout: 10 * time.Second})
 	return connect(t, newServer(cfg, backend)), f
 }
 
@@ -163,7 +163,7 @@ r["input"]
 	if isErr || out != "account 123456789012\n{\"AllRegions\":true}\n" {
 		t.Fatalf("out = %q (err %v)", out, isErr)
 	}
-	inv := f.Invocations()
+	inv := f.Calls()
 	if len(inv) != 2 || inv[0].Region != "us-east-1" || inv[1].Region != "ap-northeast-1" {
 		t.Fatalf("invocations = %+v", inv)
 	}
@@ -173,7 +173,7 @@ r["input"]
 	if isErr || out != "0\n" {
 		t.Fatalf("out = %q", out)
 	}
-	if len(f.Invocations()) != 3 {
+	if len(f.Calls()) != 3 {
 		t.Fatal("write did not reach the CLI")
 	}
 
@@ -184,14 +184,14 @@ r["input"]
 }
 
 func TestCallAWSTool(t *testing.T) {
-	cs, f := fakeServer(t)
+	cs, f := fakeServer(t, "--profile", "server-profile")
 	out, isErr := callTool(t, cs, "call_aws", map[string]any{"service": "ec2", "operation": "DescribeRegions",
-		"params": map[string]any{"RegionNames": []string{"us-east-1"}}, "region": "us-west-2", "profile": "p"})
+		"params": map[string]any{"RegionNames": []string{"us-east-1"}}, "region": "us-west-2"})
 	var got map[string]any
 	if isErr || json.Unmarshal([]byte(out), &got) != nil {
 		t.Fatalf("out = %q", out)
 	}
-	if got["region"] != "us-west-2" || got["profile"] != "p" {
+	if got["region"] != "us-west-2" || got["profile"] != "server-profile" {
 		t.Fatalf("got = %v", got)
 	}
 	out, isErr = callTool(t, cs, "call_aws", map[string]any{"service": "ec2", "operation": "TerminateInstances", "params": map[string]any{"InstanceIds": []string{"i-1"}}})
@@ -202,8 +202,61 @@ func TestCallAWSTool(t *testing.T) {
 	if !isErr || !strings.Contains(out, "InvalidOperation") {
 		t.Fatalf("out = %q", out)
 	}
-	if n := len(f.Invocations()); n != 3 {
-		t.Fatalf("invocations = %d", n)
+	if n := len(f.Calls()); n != 2 {
+		t.Fatalf("calls = %d", n)
+	}
+}
+
+// TestProfileRefused: no tool takes a profile. A call that carries one is
+// refused with an answer that says why and what to do, and nothing is run.
+func TestProfileRefused(t *testing.T) {
+	cs, f := fakeServer(t, "--profile", "server-profile")
+	tools, err := cs.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tl := range tools.Tools {
+		if b, _ := json.Marshal(tl.InputSchema); strings.Contains(strings.ToLower(string(b)), "profile") {
+			t.Errorf("%s: a profile in the input schema: %s", tl.Name, b)
+		}
+		if strings.Contains(tl.Description, "profile=") {
+			t.Errorf("%s: the description offers a profile", tl.Name)
+		}
+	}
+	calls := map[string]map[string]any{
+		"run_script":             {"script": `aws.client("sts").get_caller_identity()`},
+		"call_aws":               {"service": "sts", "operation": "GetCallerIdentity"},
+		"describe_aws_operation": {"service": "sts", "operation": "GetCallerIdentity"},
+	}
+	for tool, args := range calls {
+		for _, name := range []string{"profile", "Profile", "aws_profile", "AWS_PROFILE", "--profile"} {
+			for _, value := range []any{"admin", "server-profile", "", nil} {
+				args[name] = value
+				out, isErr := callTool(t, cs, tool, args)
+				if !isErr || out != "Error: "+caller.ProfileRefused {
+					t.Errorf("%s with %s=%v: %q", tool, name, value, out)
+				}
+				delete(args, name)
+			}
+		}
+	}
+	out, isErr := callTool(t, cs, "run_script", map[string]any{"script": `aws.client("sts", profile="admin").get_caller_identity()`})
+	if !isErr || !strings.Contains(out, caller.ProfileRefused) {
+		t.Errorf("aws.client(profile=...): %q", out)
+	}
+	if inv := f.Invocations(); len(inv) != 0 {
+		t.Fatalf("a refused call started the CLI: %+v", inv)
+	}
+
+	// Without it the calls run, on the server's profile.
+	for tool, args := range calls {
+		if out, isErr := callTool(t, cs, tool, args); isErr {
+			t.Errorf("%s: %q", tool, out)
+		}
+	}
+	got := f.Calls()
+	if len(got) != 2 || got[0].Profile != "server-profile" || got[1].Profile != "server-profile" {
+		t.Fatalf("calls = %+v", got)
 	}
 }
 
@@ -220,6 +273,7 @@ func TestUnknownServiceEndToEnd(t *testing.T) {
 			Skeleton: map[string]any{"ArrayId": "", "IncludeCalibration": true},
 			Help:     "NAME\n       describe-qubit-array -\n\nDESCRIPTION\n       Describes a qubit array.\n"},
 		{Service: "quantum-ledger", Operation: "entangle-qubits", Stdout: map[string]any{"ProofId": "x"}},
+		{Service: "quantum-ledger", Operation: "login", NotAPI: true},
 	})
 	cfg := testConfig(t)
 	cs := connect(t, newServer(cfg, caller.NewCLI(caller.CLI{Path: f.Path, Env: f.Env, Timeout: 10 * time.Second})))
@@ -250,18 +304,21 @@ d = ql.describe_qubit_array(ArrayId="qa-1", IncludeCalibration=True)
 		!strings.Contains(out, "aws quantum-ledger describe-qubit-array") {
 		t.Fatalf("describe = %q", out)
 	}
-	out, _ = callTool(t, cs, "describe_aws_operation", map[string]any{"service": "quantum-ledger", "operation": "EntangleQubits", "skeleton_only": true})
-	if !strings.Contains(out, "no skeleton") { // the fake has no skeleton for it; the CLI error is passed on
-		t.Fatalf("describe without skeleton = %q", out)
+	// A command of the CLI that is not an API operation, just as new.
+	for _, tool := range []string{"call_aws", "describe_aws_operation"} {
+		out, isErr = callTool(t, cs, tool, map[string]any{"service": "quantum-ledger", "operation": "login"})
+		if !isErr || !strings.Contains(out, "`aws quantum-ledger login` is not an API operation") {
+			t.Fatalf("%s of a command that is not an API operation = %q", tool, out)
+		}
 	}
 
 	var ops []string
-	for _, inv := range f.Invocations() {
-		ops = append(ops, inv.Service+" "+strings.Join(inv.Args[1:2], ""))
+	for _, inv := range f.Calls() {
+		ops = append(ops, inv.Service+" "+inv.Operation)
 	}
 	got := strings.Join(ops, ",")
-	if strings.Count(got, "quantum-ledger list-entanglement-proofs") != 2 || strings.Count(got, "describe-qubit-array") != 4 ||
-		strings.Count(got, "entangle-qubits") != 3 {
+	if strings.Count(got, "quantum-ledger list-entanglement-proofs") != 2 || strings.Count(got, "describe-qubit-array") != 2 ||
+		strings.Count(got, "entangle-qubits") != 2 || strings.Contains(got, "login") {
 		t.Fatalf("invocations = %s", got)
 	}
 }

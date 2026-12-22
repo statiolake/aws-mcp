@@ -38,7 +38,7 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (*
 	var maxSteps int
 	fs.StringVar(&c.AWSCLI, "aws-cli", env("AWS_CLI", "aws"), "path to the AWS CLI v2 executable [AWS_MCP_AWS_CLI]")
 	fs.StringVar(&c.Region, "region", env("REGION", ""), "default region; empty uses the CLI's own resolution (AWS_REGION, profile) [AWS_MCP_REGION]")
-	fs.StringVar(&c.Profile, "profile", env("PROFILE", ""), "default profile; empty uses the CLI's own resolution (AWS_PROFILE) [AWS_MCP_PROFILE]")
+	fs.StringVar(&c.Profile, "profile", env("PROFILE", ""), "AWS profile of every call; no caller can choose another; empty uses the CLI's own resolution (AWS_PROFILE) [AWS_MCP_PROFILE]")
 	fs.DurationVar(&c.CallTimeout, "call-timeout", envDur("CALL_TIMEOUT", 60*time.Second), "time limit for one AWS call [AWS_MCP_CALL_TIMEOUT]")
 	fs.DurationVar(&c.Limits.Timeout, "script-timeout", envDur("SCRIPT_TIMEOUT", d.Timeout), "wall-time limit for one script [AWS_MCP_SCRIPT_TIMEOUT]")
 	fs.IntVar(&maxSteps, "max-steps", envInt("MAX_STEPS", int(d.MaxSteps)), "Starlark execution step limit per script [AWS_MCP_MAX_STEPS]")
@@ -49,7 +49,7 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (*
 	var maxBody int
 	fs.IntVar(&maxBody, "max-body", envInt("MAX_BODY", 1<<20), "bytes of a streamed body (S3 GetObject) returned [AWS_MCP_MAX_BODY]")
 	var authRefresh string
-	fs.StringVar(&authRefresh, "auth-refresh", env("AUTH_REFRESH", ""), `command that signs in again when a call fails because its credentials expired, as a JSON array, e.g. '["aws","sso","login"]'; it runs with AWS_PROFILE set to the call's profile, then the call is retried once; empty disables [AWS_MCP_AUTH_REFRESH]`)
+	fs.StringVar(&authRefresh, "auth-refresh", env("AUTH_REFRESH", ""), `command that signs in again when a call fails because its credentials expired, as a JSON array, e.g. '["aws","sso","login"]'; it runs with AWS_PROFILE set to --profile when that is given, then the call is retried once; empty disables [AWS_MCP_AUTH_REFRESH]`)
 	fs.DurationVar(&c.AuthRefreshTimeout, "auth-refresh-timeout", envDur("AUTH_REFRESH_TIMEOUT", 5*time.Minute), "time limit for one run of --auth-refresh (it waits for the sign-in in the browser) [AWS_MCP_AUTH_REFRESH_TIMEOUT]")
 	fs.BoolVar(&version, "version", false, "print the version and exit")
 	fs.Usage = func() {

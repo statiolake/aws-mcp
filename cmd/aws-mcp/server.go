@@ -17,9 +17,8 @@ import (
 
 // RunScriptInput is the input of run_script.
 type RunScriptInput struct {
-	Script  string `json:"script" jsonschema:"Starlark source code"`
-	Region  string `json:"region,omitempty" jsonschema:"default region for aws.client() in this script"`
-	Profile string `json:"profile,omitempty" jsonschema:"default AWS profile for aws.client() in this script"`
+	Script string `json:"script" jsonschema:"Starlark source code"`
+	Region string `json:"region,omitempty" jsonschema:"default region for aws.client() in this script"`
 }
 
 // CallAWSInput is the input of call_aws.
@@ -28,7 +27,6 @@ type CallAWSInput struct {
 	Operation string         `json:"operation" jsonschema:"API operation, PascalCase or snake_case: DescribeInstances or describe_instances"`
 	Params    map[string]any `json:"params,omitempty" jsonschema:"request parameters with the API's PascalCase names, as in boto3"`
 	Region    string         `json:"region,omitempty" jsonschema:"region override"`
-	Profile   string         `json:"profile,omitempty" jsonschema:"AWS profile override"`
 }
 
 // DescribeInput is the input of describe_aws_operation.
@@ -53,6 +51,7 @@ func newServer(cfg *Config, backend *caller.CLI) *mcp.Server {
 	srv := mcp.NewServer(&mcp.Implementation{Name: "aws-mcp", Version: buildVersion()}, &mcp.ServerOptions{
 		Instructions: serverInstructions,
 	})
+	srv.AddReceivingMiddleware(mcpx.RefuseProfile)
 	runner := &script.Runner{Caller: api, Limits: cfg.Limits}
 	openWorld, destructive := true, true
 
@@ -62,7 +61,7 @@ func newServer(cfg *Config, backend *caller.CLI) *mcp.Server {
 		Description: runScriptDescription(cfg),
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: &destructive, OpenWorldHint: &openWorld},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in RunScriptInput) (*mcp.CallToolResult, any, error) {
-		res := runner.Run(ctx, in.Script, script.Env{Region: in.Region, Profile: in.Profile})
+		res := runner.Run(ctx, in.Script, script.Env{Region: in.Region})
 		return textResult(res.Text(), res.Err != nil), nil, nil
 	})
 
@@ -83,7 +82,7 @@ func newServer(cfg *Config, backend *caller.CLI) *mcp.Server {
 		if in.Service == "" || in.Operation == "" {
 			return textResult("Error: service and operation are required", true), nil, nil
 		}
-		out, err := api.Call(ctx, &caller.Request{Service: in.Service, Operation: in.Operation, Params: params, Region: in.Region, Profile: in.Profile})
+		out, err := api.Call(ctx, &caller.Request{Service: in.Service, Operation: in.Operation, Params: params, Region: in.Region})
 		if err != nil {
 			return textResult(errorText(err), true), nil, nil
 		}
@@ -110,22 +109,11 @@ func newServer(cfg *Config, backend *caller.CLI) *mcp.Server {
 
 const describeDescription = `Show what an AWS API operation takes, from the installed AWS CLI itself, so it works for any operation of any service the CLI knows, including brand-new ones. No AWS call is made and no credentials are needed.
 Returns the request parameter skeleton (aws <service> <operation> --generate-cli-skeleton input: every parameter name with a placeholder value of its type, nested structures included) and the CLI's reference page for the operation (description, each parameter's documentation, the output shape and examples).
-Use it before call_aws or run_script when you are unsure of an operation's exact name or parameters. An "unknown service or operation" error means the installed CLI does not know it: check the name (the AWS Knowledge MCP server's documentation search helps) or update the AWS CLI.`
+Use it before call_aws or run_script when you are unsure of an operation's exact name or parameters. A "not an API operation" error means the installed CLI does not know it: check the name (the AWS Knowledge MCP server's documentation search helps) or update the AWS CLI.`
 
 const defaultHelpLength = 20000
 
 func describeOperation(ctx context.Context, cli *caller.CLI, in DescribeInput) (string, error) {
-	type helpResult struct {
-		text string
-		err  error
-	}
-	helpc := make(chan helpResult, 1)
-	if !in.SkeletonOnly {
-		go func() {
-			h, err := cli.Help(ctx, in.Service, in.Operation)
-			helpc <- helpResult{h, err}
-		}()
-	}
 	sk, err := cli.Skeleton(ctx, in.Service, in.Operation)
 	if err != nil {
 		return "", err
@@ -141,16 +129,15 @@ func describeOperation(ctx context.Context, cli *caller.CLI, in DescribeInput) (
 	if in.SkeletonOnly {
 		return b.String(), nil
 	}
-	h := <-helpc
-	if h.err != nil {
-		b.WriteString("\n(CLI help unavailable: " + errorText(h.err) + ")\n")
+	text, err := cli.Help(ctx, in.Service, in.Operation)
+	if err != nil {
+		b.WriteString("\n(CLI help unavailable: " + errorText(err) + ")\n")
 		return b.String(), nil
 	}
 	max := in.MaxLength
 	if max <= 0 {
 		max = defaultHelpLength
 	}
-	text := h.text
 	if r := []rune(text); len(r) > max {
 		text = string(r[:max]) + fmt.Sprintf("\n[help truncated at %d of %d characters; pass max_length for more]", max, len(r))
 	}
@@ -164,9 +151,9 @@ var (
 	limitText  = mcpx.LimitText
 )
 
-// permissionsNote is the same sentence in run_script's and call_aws's
-// descriptions: the server itself restricts nothing.
-const permissionsNote = "What these calls may do is decided by the IAM permissions of the AWS credentials the CLI uses; run the server with a read-only role or profile to keep it read-only."
+// permissionsNote is the same text in run_script's and call_aws's descriptions:
+// the server itself does not restrict what an API operation may do.
+const permissionsNote = "The AWS profile is fixed by the person who starts this server and cannot be chosen per call. What these calls may do is decided by the IAM permissions of its credentials; run the server with a read-only role or profile to keep it read-only."
 
 const serverInstructions = "Call AWS APIs. Prefer run_script for anything beyond a single call: it runs a boto3-like Starlark script so you can combine calls, paginate, run calls concurrently and return only what matters. Use call_aws for one simple call. Any operation the installed AWS CLI knows works; describe_aws_operation shows an operation's parameters. " + permissionsNote
 
@@ -185,7 +172,7 @@ func runScriptDescription(cfg *Config) string {
 const runScriptTemplate = `Run a Starlark (Python-like) script that calls AWS with a boto3-style client. Use it to combine calls, filter and aggregate, so only the answer comes back.
 
 API
-- aws.client(service, region=None, profile=None) -> client. service is the boto3 name: "ec2", "s3", "iam", "logs", "rds", "lambda", ...
+- aws.client(service, region=None) -> client. service is the boto3 name: "ec2", "s3", "iam", "logs", "rds", "lambda", ...
 - client.<operation_in_snake_case>(**params) -> dict: the API response as dicts/lists. Params are keyword arguments with the API's PascalCase names, exactly as in boto3.
 - Operations are generic: nothing is listed in this server, names are converted (describe_db_instances -> aws rds describe-db-instances), so every operation of every service the installed AWS CLI knows works, new ones included (update the AWS CLI to get APIs released after it). To check an operation's exact parameters use the describe_aws_operation tool.
 - client.call("DescribeInstances", **params): the same, with the operation as a string.

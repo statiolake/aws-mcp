@@ -85,8 +85,18 @@ func refreshCLI(f *fakeaws.Fake, out *syncBuffer, mod func(*CLI)) *CLI {
 	})
 }
 
+// checked has the operation of signInFake checked, so that a test with a time
+// limit measures only what follows.
+func checked(t *testing.T, c *CLI) *CLI {
+	t.Helper()
+	if _, err := c.checkOperation(context.Background(), "sts", "GetCallerIdentity"); err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
 func count(f *fakeaws.Fake) (calls, logins int, loginProfiles []string) {
-	for _, inv := range f.Invocations() {
+	for _, inv := range f.Calls() {
 		if inv.Service == "sso" {
 			logins++
 			loginProfiles = append(loginProfiles, inv.EnvProfile)
@@ -119,6 +129,23 @@ func TestRefreshAndRetryOnce(t *testing.T) {
 	}
 	if _, logins, _ := count(f); logins != 1 {
 		t.Fatalf("logins = %d", logins)
+	}
+}
+
+// TestRefreshLeavesTheEnvironmentsProfile: a server without --profile leaves
+// AWS_PROFILE as it was started with, for the calls and for the sign-in.
+func TestRefreshLeavesTheEnvironmentsProfile(t *testing.T) {
+	t.Setenv("AWS_PROFILE", "from-environment")
+	f, _ := signInFake(t, fakeaws.Rule{})
+	var out syncBuffer
+	c := refreshCLI(f, &out, func(c *CLI) { c.Profile = "" })
+	if _, err := c.Call(context.Background(), &Request{Service: "sts", Operation: "GetCallerIdentity"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, inv := range f.Calls() {
+		if inv.EnvProfile != "from-environment" || inv.Profile != "" {
+			t.Errorf("%s: AWS_PROFILE = %q, --profile = %q", inv.Service, inv.EnvProfile, inv.Profile)
+		}
 	}
 }
 
@@ -202,11 +229,11 @@ func TestStillExpiredAfterRefresh(t *testing.T) {
 	f, _ := signInFake(t, fakeaws.Rule{Touch: "-"}) // succeeds but signs nothing in
 	var out syncBuffer
 	c := refreshCLI(f, &out, nil)
-	_, err := c.Call(context.Background(), &Request{Service: "sts", Operation: "GetCallerIdentity", Profile: "other-profile"})
-	if err == nil || !strings.Contains(err.Error(), "still expired after") || !strings.Contains(err.Error(), "AWS_PROFILE=other-profile") {
+	_, err := c.Call(context.Background(), &Request{Service: "sts", Operation: "GetCallerIdentity"})
+	if err == nil || !strings.Contains(err.Error(), "still expired after") || !strings.Contains(err.Error(), "AWS_PROFILE=my-sso-profile") {
 		t.Fatalf("err = %v", err)
 	}
-	if calls, logins, profiles := count(f); calls != 2 || logins != 1 || profiles[0] != "other-profile" {
+	if calls, logins, profiles := count(f); calls != 2 || logins != 1 || profiles[0] != "my-sso-profile" {
 		t.Fatalf("calls = %d, logins = %d, %q", calls, logins, profiles)
 	}
 }
@@ -214,7 +241,7 @@ func TestStillExpiredAfterRefresh(t *testing.T) {
 func TestRefreshTimeout(t *testing.T) {
 	f, _ := signInFake(t, fakeaws.Rule{SleepMS: 5000})
 	var out syncBuffer
-	c := refreshCLI(f, &out, func(c *CLI) { c.AuthRefreshTimeout = 300 * time.Millisecond })
+	c := checked(t, refreshCLI(f, &out, func(c *CLI) { c.AuthRefreshTimeout = 300 * time.Millisecond }))
 	start := time.Now()
 	_, err := c.Call(context.Background(), &Request{Service: "sts", Operation: "GetCallerIdentity"})
 	if err == nil || !strings.Contains(err.Error(), "did not finish within 300ms") || !strings.Contains(err.Error(), "Run it yourself") {
@@ -228,7 +255,7 @@ func TestRefreshTimeout(t *testing.T) {
 func TestCallerGivesUpWhileSigningIn(t *testing.T) {
 	f, marker := signInFake(t, fakeaws.Rule{SleepMS: 1500})
 	var out syncBuffer
-	c := refreshCLI(f, &out, nil)
+	c := checked(t, refreshCLI(f, &out, nil))
 	ctx, cancel := context.WithTimeout(context.Background(), 700*time.Millisecond)
 	defer cancel()
 	_, err := c.Call(ctx, &Request{Service: "sts", Operation: "GetCallerIdentity"})
@@ -289,6 +316,7 @@ func TestRefreshLeavesProcessBehind(t *testing.T) {
 	c := refreshCLI(f, &out, func(c *CLI) {
 		c.AuthRefresh = []string{"sh", "-c", `sleep 5 >&2 & touch "$1"`, "sh", marker}
 	})
+	checked(t, c)
 	start := time.Now()
 	if _, err := c.Call(context.Background(), &Request{Service: "sts", Operation: "GetCallerIdentity"}); err != nil {
 		t.Fatal(err)

@@ -176,7 +176,7 @@ func TestRunWithFakeCLI(t *testing.T) {
 	if !res.RolledBack || string(res.Records[0]) != `{"n":42}` {
 		t.Fatalf("res = %+v", res)
 	}
-	inv := f.Invocations()
+	inv := f.Calls()
 	if len(inv) != 3 || inv[2].Operation != "rollback-transaction" || inv[1].Region != "ap-northeast-1" {
 		t.Fatalf("invocations = %+v", inv)
 	}

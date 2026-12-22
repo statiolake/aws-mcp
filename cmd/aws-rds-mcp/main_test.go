@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"os"
 	"os/exec"
@@ -86,7 +87,7 @@ func TestRDSQueryTool(t *testing.T) {
 	if isErr || !strings.Contains(out, `"records":[{"one":1}]`) || !strings.Contains(out, `"rolledBack":true`) {
 		t.Fatalf("out = %q", out)
 	}
-	if inv := f.Invocations(); len(inv) != 4 || inv[3].Operation != "rollback-transaction" {
+	if inv := f.Calls(); len(inv) != 4 || inv[3].Operation != "rollback-transaction" {
 		t.Fatalf("invocations = %+v", inv)
 	}
 	args["sql"] = "DELETE FROM users"
@@ -94,8 +95,64 @@ func TestRDSQueryTool(t *testing.T) {
 	if !isErr || !strings.Contains(out, "refused") {
 		t.Fatalf("out = %q", out)
 	}
-	if len(f.Invocations()) != 4 {
+	if len(f.Calls()) != 4 {
 		t.Fatal("refused SQL reached the CLI")
+	}
+}
+
+// TestProfileRefused: rds_query takes no profile and says so, and what else a
+// caller gives cannot become a CLI option.
+func TestProfileRefused(t *testing.T) {
+	f := fakeaws.New(t, fakeRules)
+	cfg, _, _ := parseConfig(nil, func(string) string { return "" }, io.Discard)
+	srv := newServer(cfg, caller.NewCLI(caller.CLI{Path: f.Path, Env: f.Env, Profile: "server-profile", Timeout: 10 * time.Second}))
+	ctx := context.Background()
+	st, ct := mcp.NewInMemoryTransports()
+	if _, err := srv.Connect(ctx, st, nil); err != nil {
+		t.Fatal(err)
+	}
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil).Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	tools, err := cs.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := json.Marshal(tools.Tools[0].InputSchema); strings.Contains(strings.ToLower(string(b)), "profile") {
+		t.Errorf("a profile in the input schema: %s", b)
+	}
+	query := func(name string, value any) (string, bool) {
+		args := map[string]any{"resource_arn": "arn:c", "secret_arn": "arn:s", "database": "app", "sql": "SELECT 1"}
+		if name != "" {
+			args[name] = value
+		}
+		res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "rds_query", Arguments: args})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.Content[0].(*mcp.TextContent).Text, res.IsError
+	}
+	for _, name := range []string{"profile", "aws_profile"} {
+		if out, isErr := query(name, "admin"); !isErr || out != "Error: "+caller.ProfileRefused {
+			t.Errorf("%s: %q", name, out)
+		}
+	}
+	if out, isErr := query("region", "--profile=admin"); !isErr || !strings.Contains(out, "invalid region") {
+		t.Errorf("region: %q", out)
+	}
+	if inv := f.Invocations(); len(inv) != 0 {
+		t.Fatalf("a refused query started the CLI: %+v", inv)
+	}
+	// A SQL parameter may have any name.
+	if out, isErr := query("parameters", map[string]any{"profile": "x"}); isErr {
+		t.Errorf("a SQL parameter called profile: %q", out)
+	}
+	for _, c := range f.Calls() {
+		if c.Profile != "server-profile" {
+			t.Errorf("%s ran on %q", c.Operation, c.Profile)
+		}
 	}
 }
 

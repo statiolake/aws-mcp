@@ -4,6 +4,7 @@
 package mcpx
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,6 +30,25 @@ func ErrorText(err error) string {
 		return fmt.Sprintf("Error: %s (%s.%s): %s", ae.Code, ae.Service, ae.Operation, ae.Message)
 	}
 	return "Error: " + err.Error()
+}
+
+// RefuseProfile is middleware that answers a tool call with a profile among its
+// arguments with caller.ProfileRefused. No tool has such an input; without this
+// the caller would only hear of an unexpected property.
+func RefuseProfile(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		if call, ok := req.(*mcp.CallToolRequest); ok && call.Params != nil {
+			var args map[string]json.RawMessage
+			if json.Unmarshal(call.Params.Arguments, &args) == nil {
+				for name := range args {
+					if caller.NamesProfile(name) {
+						return TextResult("Error: "+caller.ProfileRefused, true), nil
+					}
+				}
+			}
+		}
+		return next(ctx, method, req)
+	}
 }
 
 // LimitText cuts s to max bytes and says so.

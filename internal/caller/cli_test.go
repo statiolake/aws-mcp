@@ -28,7 +28,7 @@ func newCLI(f *fakeaws.Fake, mod func(*CLI)) *CLI {
 
 func TestArgs(t *testing.T) {
 	c := NewCLI(CLI{Region: "us-east-1", Profile: "dev"})
-	got := c.Args(&Request{Service: "s3", Operation: "ListObjectsV2", Region: "ap-northeast-1"}, `{"Bucket":"b"}`)
+	got := c.args(&operation{service: "s3api", name: "list-objects-v2"}, "ap-northeast-1", `{"Bucket":"b"}`)
 	want := []string{"s3api", "list-objects-v2", "--cli-input-json", `{"Bucket":"b"}`, "--output", "json",
 		"--no-paginate", "--no-cli-pager", "--cli-binary-format", "raw-in-base64-out",
 		"--region", "ap-northeast-1", "--profile", "dev"}
@@ -36,7 +36,7 @@ func TestArgs(t *testing.T) {
 		t.Fatalf("Args =\n%q\nwant\n%q", got, want)
 	}
 	c = NewCLI(CLI{})
-	got = c.Args(&Request{Service: "ec2", Operation: "describe_instances"}, `{}`)
+	got = c.args(&operation{service: "ec2", name: "describe-instances"}, "", `{}`)
 	if strings.Contains(strings.Join(got, " "), "--region") || strings.Contains(strings.Join(got, " "), "--profile") {
 		t.Fatalf("unexpected region/profile: %q", got)
 	}
@@ -44,9 +44,9 @@ func TestArgs(t *testing.T) {
 
 func TestCallPassesParams(t *testing.T) {
 	f := fakeaws.New(t, []fakeaws.Rule{{Service: "ec2", Operation: "describe-instances", Echo: true}})
-	c := newCLI(f, func(c *CLI) { c.Region = "eu-west-1" })
+	c := newCLI(f, func(c *CLI) { c.Region, c.Profile = "eu-west-1", "p1" })
 	params := `{"Filters":[{"Name":"instance-state-name","Values":["running"]}],"MaxResults":5}`
-	out, err := c.Call(context.Background(), &Request{Service: "ec2", Operation: "DescribeInstances", Params: json.RawMessage(params), Profile: "p1"})
+	out, err := c.Call(context.Background(), &Request{Service: "ec2", Operation: "DescribeInstances", Params: json.RawMessage(params)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +78,7 @@ func TestCallLargeParamsUseFile(t *testing.T) {
 	if _, err := c.Call(context.Background(), &Request{Service: "sqs", Operation: "SendMessage", Params: p}); err != nil {
 		t.Fatal(err)
 	}
-	inv := f.Invocations()
+	inv := f.Calls()
 	if len(inv) != 1 || inv[0].Input["MessageBody"] != big {
 		t.Fatalf("large input not delivered")
 	}
@@ -114,8 +114,8 @@ func TestCallErrors(t *testing.T) {
 		{"iam", "ListUsers", CodeNoCredentials, "Unable to locate credentials"},
 		{"sts", "GetCallerIdentity", "Throttling", "Rate exceeded"},
 		{"ec2", "DescribeVpcs", CodeParamValidation, "Unknown parameter"},
-		{"ec2", "NoSuchThing", CodeInvalidOperation, "unknown service or operation"},
-		{"ec2", "bad name!", CodeInvalidOperation, "invalid service or operation"},
+		{"ec2", "NoSuchThing", CodeInvalidOperation, "not an API operation"},
+		{"ec2", "bad name!", CodeInvalidOperation, "invalid operation name"},
 	}
 	for _, tc := range cases {
 		_, err := c.Call(context.Background(), &Request{Service: tc.svc, Operation: tc.op})

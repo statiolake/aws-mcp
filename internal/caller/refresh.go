@@ -24,19 +24,18 @@ import (
 // and CLI.AuthRefresh is set, Call runs that command once and retries the call
 // once. The command runs
 //
-//   - with AWS_PROFILE set to the failed call's profile when the call has one
-//     (so ["aws", "sso", "login"] signs in the right profile),
+//   - with AWS_PROFILE set to the server's profile when it was given one
+//     (CLI.Profile; so ["aws", "sso", "login"] signs in the right profile),
 //   - with no stdin and its output on AuthRefreshOutput (stderr), never on the
 //     server's stdout, which carries the MCP protocol,
 //   - detached from the call's own deadline and bounded by
 //     AuthRefreshTimeout, because a browser sign-in takes longer than an AWS
 //     call or a script may.
 //
-// Calls that fail together (aws.batch, concurrent tool calls) share one run
-// per profile: a call that fails while a run is going waits for it, and a
-// call that started before a run finished takes that run's outcome instead of
-// starting another (a cancelled sign-in does not open the browser again for
-// every straggler).
+// Calls that fail together (aws.batch, concurrent tool calls) share one run: a
+// call that fails while a run is going waits for it, and a call that started
+// before a run finished takes that run's outcome instead of starting another (a
+// cancelled sign-in does not open the browser again for every straggler).
 
 // IsExpiredCredentials reports whether err means the call's credentials have
 // expired or the sign-in they come from is missing, i.e. signing in again
@@ -80,13 +79,9 @@ var expiredMessages = []string{
 	"Error loading login session token:",
 }
 
-// refresher holds the per-profile state of AuthRefresh runs.
+// refresher is the state of the AuthRefresh runs.
 type refresher struct {
 	mu      sync.Mutex
-	flights map[string]*profileRefresh
-}
-
-type profileRefresh struct {
 	gen     int         // number of completed runs
 	running *refreshRun // the run in progress, if any
 	last    *refreshRun // the last completed run
@@ -101,83 +96,66 @@ type refreshRun struct {
 
 // Call implements Caller.
 func (c *CLI) Call(ctx context.Context, req *Request) (json.RawMessage, error) {
-	profile := c.effectiveProfile(req)
-	gen := c.refreshGen(profile)
+	gen := c.refresh.generation()
 	out, err := c.callOnce(ctx, req)
 	if !IsExpiredCredentials(err) {
 		return out, err
 	}
 	if len(c.AuthRefresh) == 0 {
-		return nil, appendMessage(err, "Sign in again (for an SSO profile: "+loginHint(profile)+") and retry. "+
+		return nil, appendMessage(err, "Sign in again (for an SSO profile: "+c.loginHint()+") and retry. "+
 			"To have the server do this itself when credentials expire, start it with --auth-refresh '[\"aws\",\"sso\",\"login\"]'.")
 	}
-	if rerr := c.awaitRefresh(ctx, profile, gen); rerr != nil {
+	if rerr := c.awaitRefresh(ctx, gen); rerr != nil {
 		return nil, appendMessage(err, rerr.Error())
 	}
 	out, err = c.callOnce(ctx, req)
 	if IsExpiredCredentials(err) {
-		return nil, appendMessage(err, fmt.Sprintf("The credentials were still expired after %s succeeded%s. "+
-			"Check that this command signs in the profile the call uses, or sign in yourself (%s) and retry.",
-			c.refreshCommandText(), profileNote(profile), loginHint(profile)))
+		return nil, appendMessage(err, fmt.Sprintf("The credentials were still expired after %s succeeded. "+
+			"Check that this command signs in the profile the server uses, or sign in yourself (%s) and retry.",
+			c.refreshCommandText(), c.loginHint()))
 	}
 	return out, err
 }
 
-// effectiveProfile is the profile the CLI is told to use ("" for its own
-// resolution).
-func (c *CLI) effectiveProfile(req *Request) string {
-	if req.Profile != "" {
-		return req.Profile
-	}
-	return c.Profile
+func (r *refresher) generation() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.gen
 }
 
-func (c *CLI) refreshGen(profile string) int {
-	c.refresh.mu.Lock()
-	defer c.refresh.mu.Unlock()
-	if p := c.refresh.flights[profile]; p != nil {
-		return p.gen
-	}
-	return 0
-}
-
-// awaitRefresh joins the running refresh for profile, reuses the outcome of
-// one that completed after the call started (gen), or starts one, and waits
-// for it or for ctx.
-func (c *CLI) awaitRefresh(ctx context.Context, profile string, gen int) error {
-	c.refresh.mu.Lock()
-	p := c.refresh.flights[profile]
-	if p == nil {
-		p = &profileRefresh{}
-		c.refresh.flights[profile] = p
-	}
-	run := p.running
+// awaitRefresh joins the running refresh, reuses the outcome of one that
+// completed after the call started (gen), or starts one, and waits for it or
+// for ctx.
+func (c *CLI) awaitRefresh(ctx context.Context, gen int) error {
+	r := c.refresh
+	r.mu.Lock()
+	run := r.running
 	switch {
 	case run != nil:
-	case p.gen != gen:
-		run = p.last
+	case r.gen != gen:
+		run = r.last
 	default:
 		run = &refreshRun{done: make(chan struct{}), started: time.Now(), out: &tailBuffer{max: 4 << 10}}
-		p.running = run
+		r.running = run
 		go func() {
-			run.err = c.runRefresh(profile, run.out)
-			c.refresh.mu.Lock()
-			p.running, p.last = nil, run
-			p.gen++
-			c.refresh.mu.Unlock()
+			run.err = c.runRefresh(run.out)
+			r.mu.Lock()
+			r.running, r.last = nil, run
+			r.gen++
+			r.mu.Unlock()
 			close(run.done)
 		}()
 	}
-	c.refresh.mu.Unlock()
+	r.mu.Unlock()
 
 	select {
 	case <-run.done:
 		return run.err
 	case <-ctx.Done():
-		msg := fmt.Sprintf("The credentials expired, so the server started %s%s %s ago to sign in again; "+
+		msg := fmt.Sprintf("The credentials expired, so the server started %s %s ago to sign in again; "+
 			"it is still running (waiting for the sign-in in the browser, at most %s in all), and this call could not wait longer (%v). "+
 			"Finish signing in, then retry the call.",
-			c.refreshCommandText(), profileNote(profile), time.Since(run.started).Round(time.Second), c.AuthRefreshTimeout, ctx.Err())
+			c.refreshCommandText(), time.Since(run.started).Round(time.Second), c.AuthRefreshTimeout, ctx.Err())
 		if o := strings.TrimSpace(run.out.String()); o != "" {
 			msg += "\nIts output so far:\n" + o
 		}
@@ -186,19 +164,19 @@ func (c *CLI) awaitRefresh(ctx context.Context, profile string, gen int) error {
 }
 
 // runRefresh runs AuthRefresh once and describes a failure completely.
-func (c *CLI) runRefresh(profile string, tail *tailBuffer) error {
+func (c *CLI) runRefresh(tail *tailBuffer) error {
 	ctx, cancel := context.WithTimeout(context.Background(), c.AuthRefreshTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, c.AuthRefresh[0], c.AuthRefresh[1:]...)
 	cmd.Env = append(os.Environ(), c.Env...)
-	if profile != "" {
-		cmd.Env = withEnv(cmd.Env, []string{"AWS_PROFILE=" + profile})
+	if c.Profile != "" {
+		cmd.Env = withEnv(cmd.Env, []string{"AWS_PROFILE=" + c.Profile})
 	}
 	// cmd.Stdin stays nil (/dev/null): the server's stdin is the MCP channel.
 	w := io.MultiWriter(c.AuthRefreshOutput, tail)
 	cmd.Stdout, cmd.Stderr = w, w
 	cmd.WaitDelay = 2 * time.Second
-	fmt.Fprintf(c.AuthRefreshOutput, "aws-mcp: credentials expired; running %s%s\n", c.refreshCommandText(), profileNote(profile))
+	fmt.Fprintf(c.AuthRefreshOutput, "aws-mcp: credentials expired; running %s\n", c.refreshCommandText())
 	err := cmd.Run()
 	if err == nil || errors.Is(err, exec.ErrWaitDelay) {
 		// ErrWaitDelay: the command succeeded, but something it started
@@ -217,24 +195,22 @@ func (c *CLI) runRefresh(profile string, tail *tailBuffer) error {
 			why = "could not be started (" + err.Error() + ")"
 		}
 	}
-	msg := fmt.Sprintf("The credentials expired and the sign-in command %s%s %s. "+
+	msg := fmt.Sprintf("The credentials expired and the sign-in command %s %s. "+
 		"Run it yourself in a terminal (%s), then retry the call.",
-		c.refreshCommandText(), profileNote(profile), why, shellCommand(c.AuthRefresh, profile))
+		c.refreshCommandText(), why, shellCommand(c.AuthRefresh, c.Profile))
 	if o := strings.TrimSpace(tail.String()); o != "" {
 		msg += "\nIts output:\n" + o
 	}
 	return errors.New(msg)
 }
 
+// refreshCommandText is the command and the profile it is given, for messages.
 func (c *CLI) refreshCommandText() string {
-	return "`" + strings.Join(c.AuthRefresh, " ") + "`"
-}
-
-func profileNote(profile string) string {
-	if profile == "" {
-		return ""
+	s := "`" + strings.Join(c.AuthRefresh, " ") + "`"
+	if c.Profile != "" {
+		s += " (with AWS_PROFILE=" + c.Profile + ")"
 	}
-	return " (with AWS_PROFILE=" + profile + ")"
+	return s
 }
 
 // shellCommand renders argv for a person to type, with the profile the
@@ -254,11 +230,11 @@ func shellCommand(argv []string, profile string) string {
 	return s
 }
 
-func loginHint(profile string) string {
-	if profile == "" {
+func (c *CLI) loginHint() string {
+	if c.Profile == "" {
 		return "aws sso login"
 	}
-	return "aws sso login --profile " + profile
+	return "aws sso login --profile " + c.Profile
 }
 
 // appendMessage adds a paragraph to an APIError's message.
