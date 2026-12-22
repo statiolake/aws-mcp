@@ -100,25 +100,51 @@ type modelShape struct {
 	Token     bool `json:"idempotencyToken"`
 }
 
-// loadModel returns the fake's model of a CLI service and its file; a nil model
-// when there is none.
-func loadModel(service string) (*model, string) {
+// loadModel returns the fake's model of a CLI service and the files it is read
+// from; a nil model when there is none.
+func loadModel(service string) (*model, []string) {
 	if service == "s3api" {
 		service = "s3"
 	}
-	files, _ := filepath.Glob(filepath.Join(os.Getenv("FAKE_AWS_MODELS"), service, "*", "service-2.json"))
+	// The model comes first, then what is merged into it.
+	files, _ := filepath.Glob(filepath.Join(os.Getenv("FAKE_AWS_MODELS"), service, "*", "service-2.*json"))
+	slices.Sort(files)
 	if len(files) == 0 {
-		return nil, ""
+		return nil, nil
 	}
-	b, err := os.ReadFile(files[0])
-	if err != nil {
-		panic(err)
+	var merged map[string]any
+	for i, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			panic(err)
+		}
+		var v map[string]any
+		if err := json.Unmarshal(b, &v); err != nil {
+			panic(f + ": " + err.Error())
+		}
+		if i == 0 {
+			merged = v
+		} else {
+			merge(merged, v["merge"].(map[string]any))
+		}
 	}
+	b, _ := json.Marshal(merged)
 	m := new(model)
 	if err := json.Unmarshal(b, m); err != nil {
-		panic(files[0] + ": " + err.Error())
+		panic(err)
 	}
-	return m, files[0]
+	return m, files
+}
+
+func merge(base, extra map[string]any) {
+	for k, v := range extra {
+		into, isObject := base[k].(map[string]any)
+		if from, ok := v.(map[string]any); ok && isObject {
+			merge(into, from)
+		} else {
+			base[k] = v
+		}
+	}
 }
 
 // writesFile reports whether the CLI writes the operation's response to a file,

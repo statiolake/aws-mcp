@@ -1,0 +1,4 @@
+{
+  "version": 1.0,
+  "merge": {"shapes": {"DrawWidgetRequest": {"members": {"Border": {"shape": "Frame"}}}}}
+}

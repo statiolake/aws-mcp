@@ -15,6 +15,7 @@
         "Name": {"shape": "String"},
         "Token": {"shape": "String", "idempotencyToken": true},
         "Outline": {"shape": "Boolean"},
+        "Border": {"shape": "String"},
         "Width": {"shape": "Integer"},
         "Radius": {"shape": "Long"},
         "Zoom": {"shape": "Double"},

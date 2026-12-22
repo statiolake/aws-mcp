@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -124,6 +125,7 @@ func TestStreamParamsArriveAsSent(t *testing.T) {
 		send("DrawWidget", object{
 			"Name": s, "Image": s, "Context": s,
 			"Frame":  object{"Title": s, "Inner": object{"Title": s, "Icon": s}},
+			"Border": object{"Title": s},
 			"Labels": object{"key": s, s: "value"},
 			"Layers": []any{s},
 			"Frames": []any{object{"Title": s}, object{"Icon": s}},
@@ -177,6 +179,7 @@ func TestStreamParamsRefused(t *testing.T) {
 		{object{"Frame": "Title@=" + file}, "Frame must be an object"},
 		{object{"Frame": file}, "Frame must be an object"},
 		{object{"Frame": []any{}}, "Frame must be an object"},
+		{object{"Border": "Title@=" + file}, "Border must be an object"}, // by the extras of the model
 		{object{"Labels": "a@=" + file}, "Labels must be an object"},
 		{object{"Layers": "a@=" + file}, "Layers must be a list"},
 		{object{"Layers": object{}}, "Layers must be a list"},
@@ -202,7 +205,7 @@ func TestStreamParamsRefused(t *testing.T) {
 		{object{"Endpoint": "http://localhost"}, "take --endpoint for its own --endpoint-url"},
 		{object{"Paginate": false}, "take --paginate for its own --no-paginate"},
 		// Not a parameter: a name is never made an option.
-		{object{"--profile": "admin"}, `unknown parameter "--profile"; the operation takes: Context, Endpoint, Frame,`},
+		{object{"--profile": "admin"}, `unknown parameter "--profile"; the operation takes: Border, Context, Endpoint, Frame,`},
 		{object{"profile": "admin"}, `unknown parameter "profile"`},
 		{object{"name": "x"}, `unknown parameter "name"`},
 		{object{"Name=x --profile": "admin"}, `unknown parameter "Name=x --profile"`},
@@ -307,7 +310,7 @@ func TestStreamedOperations(t *testing.T) {
 	)
 	ctx := context.Background()
 	sk, err := c.Skeleton(ctx, "widgets", "DrawWidget")
-	const want = `{"Context":"","Endpoint":"","Frame":{"Icon":null,"Inner":{},"Title":""},"Frames":[{"Icon":null,"Inner":{},"Title":""}],"Image":null,` +
+	const want = `{"Border":{"Icon":null,"Inner":{},"Title":""},"Context":"","Endpoint":"","Frame":{"Icon":null,"Inner":{},"Title":""},"Frames":[{"Icon":null,"Inner":{},"Title":""}],"Image":null,` +
 		`"Labels":{"KeyName":""},"Layers":[""],"Name":"","Outline":true,"Paginate":true,"Profile":"","Radius":0,"Since":"1970-01-01T00:00:00","Token":"","Width":0,"Zoom":0}`
 	if err != nil || string(sk) != want {
 		t.Errorf("Skeleton = %s, %v\nwant %s", sk, err, want)
@@ -356,7 +359,12 @@ func TestStreamWithoutModel(t *testing.T) {
 	// A log that names no model, or more than one.
 	event := "Event building-argument-table.widgets.draw-widget: calling handler"
 	line := "Loading JSON file: /x/widgets/2020-01-01/service-2.json\n"
-	for log, want := range map[string]string{event: "names 0 service models", line + line + event: "names 2 service models"} {
+	for log, want := range map[string]string{
+		event: "names 0 service models", line + line + event: "names 2 service models",
+	} {
+		if runtime.GOOS == "windows" {
+			break // no sh
+		}
 		sh := filepath.Join(t.TempDir(), "aws")
 		if err := os.WriteFile(sh, []byte("#!/bin/sh\ncat >&2 <<'E'\nLoading JSON file: /x/cli.json\n"+log+"\nE\nexit 252\n"), 0o700); err != nil {
 			t.Fatal(err)

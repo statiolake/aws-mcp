@@ -218,7 +218,8 @@ under the name it has in boto3 (`Body`, `Payload`, `AudioStream`, ...):
   call has been made by then. S3 objects can be read in parts with `Range`.
 - The file is in a temporary directory that only the server's user can open. It
   is removed when the call ends, also when it fails, is cancelled or the server
-  is told to stop. Only a server that is killed outright leaves it behind.
+  is told to stop. A server that is killed outright leaves it behind, with the
+  `aws` process still writing to it.
 
 The CLI accepts no `--cli-input-json` for these operations, only one option for
 each parameter, and it does not take the value of an option literally: a value

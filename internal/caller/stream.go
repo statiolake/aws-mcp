@@ -111,11 +111,13 @@ func (c *CLI) describeStream(ctx context.Context, op *operation) (isAPI bool, er
 	if !strings.Contains(log, "Event building-argument-table."+op.service+"."+op.name+": ") {
 		return false, nil
 	}
-	var models, globals []string
+	var models, extras, globals []string
 	for _, m := range loadedRE.FindAllStringSubmatch(log, -1) {
 		switch filepath.Base(m[1]) {
 		case "service-2.json", "service-2.json.gz":
 			models = append(models, m[1])
+		case "service-2.sdk-extras.json", "service-2.sdk-extras.json.gz":
+			extras = append(extras, m[1])
 		case "cli.json":
 			globals = append(globals, m[1])
 		}
@@ -123,17 +125,54 @@ func (c *CLI) describeStream(ctx context.Context, op *operation) (isAPI bool, er
 	if len(models) != 1 || len(globals) != 1 {
 		return true, fmt.Errorf("its parameters are unknown: the CLI's debug log names %d service models and %d lists of global options instead of one each. Updating the AWS CLI may help", len(models), len(globals))
 	}
-	var model serviceModel
+	model, err := readModel(models[0], extras)
 	var cli struct {
 		Options map[string]json.RawMessage `json:"options"`
 	}
-	if err := errors.Join(readJSON(models[0], &model), readJSON(globals[0], &cli)); err != nil {
+	if err := errors.Join(err, readJSON(globals[0], &cli)); err != nil {
 		return true, fmt.Errorf("its parameters are unknown: %w", err)
 	}
 	if len(cli.Options) == 0 {
 		return true, fmt.Errorf("its parameters are unknown: %s lists no global options", globals[0])
 	}
 	return true, model.describe(op, cli.Options)
+}
+
+// readModel reads a service model with the corrections that the CLI merges into
+// it.
+func readModel(path string, extras []string) (*serviceModel, error) {
+	var model map[string]any
+	if err := readJSON(path, &model); err != nil {
+		return nil, err
+	}
+	for _, x := range extras {
+		var extra struct {
+			Merge map[string]any `json:"merge"`
+		}
+		if err := readJSON(x, &extra); err != nil {
+			return nil, err
+		}
+		merge(model, extra.Merge)
+	}
+	b, err := json.Marshal(model)
+	if err != nil {
+		return nil, err
+	}
+	m := new(serviceModel)
+	return m, json.Unmarshal(b, m)
+}
+
+// merge puts what extra has into base: objects are merged, all else replaced.
+func merge(base, extra map[string]any) {
+	for k, v := range extra {
+		into, isObject := base[k].(map[string]any)
+		from, areObjects := v.(map[string]any)
+		if isObject && areObjects {
+			merge(into, from)
+		} else {
+			base[k] = v
+		}
+	}
 }
 
 func readJSON(path string, v any) error {

@@ -149,9 +149,9 @@ func answer(args []string, inv *Invocation) error {
 	if rule == nil {
 		return usagef("argument operation: Found invalid choice '%s'", inv.Operation)
 	}
-	m, modelFile := loadModel(inv.Service)
-	if m != nil {
-		logf("botocore.loaders - DEBUG - Loading JSON file: %s", modelFile)
+	m, modelFiles := loadModel(inv.Service)
+	for _, f := range modelFiles {
+		logf("botocore.loaders - DEBUG - Loading JSON file: %s", f)
 	}
 	if !rule.NotAPI {
 		logf("botocore.hooks - DEBUG - Event building-argument-table.%s.%s: calling handler <function add_streaming_output_arg at 0x7f0000000000>", inv.Service, inv.Operation)
