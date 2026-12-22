@@ -7,7 +7,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -480,5 +482,51 @@ func TestStdioAuthRefresh(t *testing.T) {
 	cs.Close()
 	if !strings.Contains(stderr.String(), `"not": "MCP"`) {
 		t.Fatalf("refresh output not on stderr: %q", stderr.String())
+	}
+}
+
+// TestStdioStop: a server told to stop ends the calls it runs, with their aws
+// processes and files.
+func TestStdioStop(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no SIGTERM")
+	}
+	f := fakeaws.New(t, []fakeaws.Rule{{Service: "s3api", Operation: "get-object", Body: []byte("x"), Endless: true}})
+	tmp := t.TempDir()
+	cmd := exec.Command(os.Args[0])
+	cmd.Env = append(os.Environ(), "AWS_MCP_TEST_SERVE=1", "AWS_MCP_TEST_ARGS=--max-body 1000000000 --aws-cli "+f.Path, "TMPDIR="+tmp)
+	cmd.Env = append(cmd.Env, f.Env[1:]...)
+	cmd.Stderr = os.Stderr
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil).Connect(ctx, &mcp.CommandTransport{Command: cmd}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	go cs.CallTool(ctx, &mcp.CallToolParams{Name: "call_aws", Arguments: map[string]any{
+		"service": "s3", "operation": "GetObject", "params": map[string]any{"Bucket": "b", "Key": "k"}}})
+	running := func() bool {
+		files, _ := filepath.Glob(filepath.Join(tmp, "*", "*"))
+		return len(files) > 0
+	}
+	for !running() {
+		if ctx.Err() != nil {
+			t.Fatal("the call did not start")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { cs.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the server waits for the call")
+	}
+	if left, _ := os.ReadDir(tmp); len(left) != 0 {
+		t.Fatalf("left behind: %v", left)
 	}
 }

@@ -28,7 +28,7 @@ func newCLI(f *fakeaws.Fake, mod func(*CLI)) *CLI {
 
 func TestArgs(t *testing.T) {
 	c := NewCLI(CLI{Region: "us-east-1", Profile: "dev"})
-	got := c.args(&operation{service: "s3api", name: "list-objects-v2"}, "ap-northeast-1", `{"Bucket":"b"}`)
+	got := c.args(&operation{service: "s3api", name: "list-objects-v2"}, "ap-northeast-1", "--cli-input-json", `{"Bucket":"b"}`)
 	want := []string{"s3api", "list-objects-v2", "--cli-input-json", `{"Bucket":"b"}`, "--output", "json",
 		"--no-paginate", "--no-cli-pager", "--cli-binary-format", "raw-in-base64-out",
 		"--region", "ap-northeast-1", "--profile", "dev"}
@@ -36,7 +36,7 @@ func TestArgs(t *testing.T) {
 		t.Fatalf("Args =\n%q\nwant\n%q", got, want)
 	}
 	c = NewCLI(CLI{})
-	got = c.args(&operation{service: "ec2", name: "describe-instances"}, "", `{}`)
+	got = c.args(&operation{service: "ec2", name: "describe-instances"}, "", "--cli-input-json", `{}`)
 	if strings.Contains(strings.Join(got, " "), "--region") || strings.Contains(strings.Join(got, " "), "--profile") {
 		t.Fatalf("unexpected region/profile: %q", got)
 	}
@@ -74,7 +74,7 @@ func TestCallLargeParamsUseFile(t *testing.T) {
 	f := fakeaws.New(t, []fakeaws.Rule{{Service: "sqs", Operation: "send-message", Echo: true}})
 	c := newCLI(f, nil)
 	big := strings.Repeat("x", inlineParamLimit+10)
-	p, _ := json.Marshal(map[string]string{"MessageBody": big})
+	p, _ := json.Marshal(map[string]string{"QueueUrl": "https://example.com/q", "MessageBody": big})
 	if _, err := c.Call(context.Background(), &Request{Service: "sqs", Operation: "SendMessage", Params: p}); err != nil {
 		t.Fatal(err)
 	}
@@ -148,31 +148,23 @@ func TestCallTimeout(t *testing.T) {
 	}
 }
 
-func TestCallStreamingBody(t *testing.T) {
-	f := fakeaws.New(t, []fakeaws.Rule{{Service: "s3api", Operation: "get-object",
-		Stdout: map[string]any{"ContentLength": 11, "ContentType": "text/plain"}, Body: "hello world"}})
-	out, err := newCLI(f, nil).Call(context.Background(), &Request{Service: "s3", Operation: "get_object", Params: json.RawMessage(`{"Bucket":"b","Key":"k"}`)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var m map[string]any
-	json.Unmarshal(out, &m)
-	if m["Body"] != "hello world" || m["ContentType"] != "text/plain" {
-		t.Fatalf("out = %s", out)
-	}
-
-	c := newCLI(f, func(c *CLI) { c.MaxBodyBytes = 5 })
-	out, _ = c.Call(context.Background(), &Request{Service: "s3", Operation: "get_object", Params: json.RawMessage(`{"Bucket":"b","Key":"k"}`)})
-	json.Unmarshal(out, &m)
-	if m["Body"] != "hello" || m["BodyTruncated"] != true {
-		t.Fatalf("truncated out = %s", out)
-	}
-}
-
 func TestParseCLIError(t *testing.T) {
 	e := ParseCLIError("\nAn error occurred (AccessDenied) when calling the ListBuckets operation: Access Denied\n")
 	if e.Code != "AccessDenied" || e.Operation != "ListBuckets" || e.Message != "Access Denied" {
 		t.Fatalf("%+v", e)
+	}
+	// What the CLI refuses itself has a code of the CLI, not of a service.
+	e = ParseCLIError("\naws: [ERROR]: An error occurred (ParamValidation): the following arguments are required: --key\n\nusage: aws [options]\n")
+	if e.Code != CodeParamValidation || !strings.Contains(e.Message, "--key") {
+		t.Fatalf("%+v", e)
+	}
+	for _, s := range []string{
+		"\naws: [ERROR]: An error occurred (ParamValidation): argument operation: Found invalid choice 'x'\n\nusage: aws [options]\n",
+		"usage: aws [options]\naws: error: argument operation: Invalid choice, valid choices are:\n\nfoo | bar\n",
+	} {
+		if e = ParseCLIError(s); e.Code != CodeInvalidOperation || !strings.Contains(e.Message, "unknown service or operation") {
+			t.Fatalf("%+v", e)
+		}
 	}
 	e = ParseCLIError("something odd")
 	if e.Code != CodeCLI || e.Message != "something odd" {

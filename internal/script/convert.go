@@ -128,7 +128,7 @@ func encodeValue(buf *bytes.Buffer, v starlark.Value, depth int) error {
 		buf.Write(b)
 	case starlark.Bytes:
 		if !utf8.ValidString(string(x)) {
-			return fmt.Errorf("bytes value is not valid UTF-8; pass base64 text instead")
+			return fmt.Errorf("bytes value is not valid UTF-8, and binary content cannot be sent")
 		}
 		b, _ := json.Marshal(string(x))
 		buf.Write(b)

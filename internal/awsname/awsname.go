@@ -58,7 +58,8 @@ func Words(op string) []string {
 	return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return r == '_' })
 }
 
-// CLIOperation returns the kebab-case CLI spelling of an operation name.
+// CLIOperation returns the kebab-case CLI spelling of an operation name, or of a
+// parameter name (without the "--").
 func CLIOperation(op string) string { return strings.Join(Words(op), "-") }
 
 // SnakeOperation returns the boto3 (snake_case) spelling of an operation name.

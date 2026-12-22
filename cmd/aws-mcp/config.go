@@ -47,7 +47,7 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (*
 	fs.IntVar(&c.Limits.MaxConcurrency, "concurrency", envInt("CONCURRENCY", d.MaxConcurrency), "parallel AWS CLI processes (aws.batch and overall) [AWS_MCP_CONCURRENCY]")
 	fs.IntVar(&c.Limits.MaxPages, "max-pages", envInt("MAX_PAGES", d.MaxPages), "default page limit for paginate [AWS_MCP_MAX_PAGES]")
 	var maxBody int
-	fs.IntVar(&maxBody, "max-body", envInt("MAX_BODY", 1<<20), "bytes of a streamed body (S3 GetObject) returned [AWS_MCP_MAX_BODY]")
+	fs.IntVar(&maxBody, "max-body", envInt("MAX_BODY", 1<<20), "longest streamed response accepted, in bytes (S3 GetObject, Lambda Invoke, ...) [AWS_MCP_MAX_BODY]")
 	var authRefresh string
 	fs.StringVar(&authRefresh, "auth-refresh", env("AUTH_REFRESH", ""), `command that signs in again when a call fails because its credentials expired, as a JSON array, e.g. '["aws","sso","login"]'; it runs with AWS_PROFILE set to --profile when that is given, then the call is retried once; empty disables [AWS_MCP_AUTH_REFRESH]`)
 	fs.DurationVar(&c.AuthRefreshTimeout, "auth-refresh-timeout", envDur("AUTH_REFRESH_TIMEOUT", 5*time.Minute), "time limit for one run of --auth-refresh (it waits for the sign-in in the browser) [AWS_MCP_AUTH_REFRESH_TIMEOUT]")

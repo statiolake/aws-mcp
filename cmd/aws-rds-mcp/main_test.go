@@ -124,7 +124,7 @@ func TestProfileRefused(t *testing.T) {
 		t.Errorf("a profile in the input schema: %s", b)
 	}
 	query := func(name string, value any) (string, bool) {
-		args := map[string]any{"resource_arn": "arn:c", "secret_arn": "arn:s", "database": "app", "sql": "SELECT 1"}
+		args := map[string]any{"resource_arn": "arn:aws:rds:cluster", "secret_arn": "arn:aws:secretsmanager:secret", "database": "app", "sql": "SELECT 1"}
 		if name != "" {
 			args[name] = value
 		}
@@ -171,7 +171,7 @@ func TestStdio(t *testing.T) {
 	}
 	defer cs.Close()
 	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "rds_query", Arguments: map[string]any{
-		"resource_arn": "arn:c", "secret_arn": "arn:s", "database": "app", "sql": "SELECT 1"}})
+		"resource_arn": "arn:aws:rds:cluster", "secret_arn": "arn:aws:secretsmanager:secret", "database": "app", "sql": "SELECT 1"}})
 	if err != nil {
 		t.Fatal(err)
 	}

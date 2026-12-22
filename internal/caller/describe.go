@@ -19,15 +19,12 @@ import (
 // i.e. every request member with a placeholder value of its type. The CLI
 // builds it from its bundled service model without calling AWS, so it needs
 // no credentials. It is the answer that checkOperation got when the operation
-// was first used.
+// was first used. For an operation whose response is a stream the CLI prints
+// none, and the same is built from that model here.
 func (c *CLI) Skeleton(ctx context.Context, service, operation string) (json.RawMessage, error) {
 	op, err := c.checkOperation(ctx, service, operation)
 	if err != nil {
 		return nil, err
-	}
-	if op.skeleton == nil {
-		return nil, &APIError{Service: service, Operation: awsname.PascalOperation(operation), Code: CodeCLI,
-			Message: "the AWS CLI has no input skeleton for an operation whose response is a stream; see the API reference for its parameters"}
 	}
 	return op.skeleton, nil
 }

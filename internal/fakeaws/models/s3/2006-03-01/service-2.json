@@ -1,0 +1,39 @@
+{
+  "version": "2.0",
+  "metadata": {"apiVersion": "2006-03-01", "endpointPrefix": "s3", "protocol": "rest-xml", "protocols": ["rest-xml"], "serviceFullName": "The operations of S3 that the tests use", "serviceId": "S3", "signatureVersion": "s3", "uid": "s3-2006-03-01"},
+  "operations": {
+    "GetObject": {"name": "GetObject", "http": {"method": "GET", "requestUri": "/{Bucket}/{Key+}"}, "input": {"shape": "GetObjectRequest"}, "output": {"shape": "GetObjectOutput"}},
+    "SelectObjectContent": {"name": "SelectObjectContent", "http": {"method": "POST", "requestUri": "/{Bucket}/{Key+}?select&select-type=2"}, "input": {"shape": "GetObjectRequest"}, "output": {"shape": "SelectObjectContentOutput"}}
+  },
+  "shapes": {
+    "GetObjectRequest": {
+      "type": "structure",
+      "required": ["Bucket", "Key"],
+      "members": {
+        "Bucket": {"shape": "String", "location": "uri", "locationName": "Bucket"},
+        "Key": {"shape": "String", "location": "uri", "locationName": "Key"},
+        "IfModifiedSince": {"shape": "Timestamp", "location": "header", "locationName": "If-Modified-Since"},
+        "PartNumber": {"shape": "Integer", "location": "querystring", "locationName": "partNumber"},
+        "Range": {"shape": "String", "location": "header", "locationName": "Range"},
+        "VersionId": {"shape": "String", "location": "querystring", "locationName": "versionId"}
+      }
+    },
+    "GetObjectOutput": {
+      "type": "structure",
+      "members": {
+        "Body": {"shape": "Body", "streaming": true},
+        "ContentLength": {"shape": "Long", "location": "header", "locationName": "Content-Length"},
+        "ContentType": {"shape": "String", "location": "header", "locationName": "Content-Type"}
+      },
+      "payload": "Body"
+    },
+    "SelectObjectContentOutput": {"type": "structure", "members": {"Payload": {"shape": "EventStream"}}, "payload": "Payload"},
+    "EventStream": {"type": "structure", "members": {"Records": {"shape": "RecordsEvent"}}, "eventstream": true},
+    "RecordsEvent": {"type": "structure", "members": {"Payload": {"shape": "Body", "eventpayload": true}}, "event": true},
+    "Body": {"type": "blob"},
+    "Integer": {"type": "integer"},
+    "Long": {"type": "long"},
+    "String": {"type": "string"},
+    "Timestamp": {"type": "timestamp"}
+  }
+}

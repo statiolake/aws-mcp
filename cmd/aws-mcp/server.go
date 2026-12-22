@@ -179,6 +179,7 @@ API
 - client.paginate("operation", **params) -> list of pages; follows NextToken/Marker/ContinuationToken/... automatically, up to {MAXPAGES} pages (pass _max_pages=N for more).
 - aws.batch([(client, "operation", {params}), ...], return_errors=False) -> list of results in order, run concurrently. Use it for many regions/resources: every call costs ~0.5-1 s. With return_errors=True a failed item is {"Error": {"Code": ..., "Message": ...}} instead of failing the script.
 - aws.try_call(fn, *args, **kwargs) -> (result, None) or (None, {"Code": ..., "Message": ...}). Starlark has no try/except; a failed call otherwise stops the script with the AWS error code and message.
+- A streamed response (s3 get_object's Body, lambda invoke's Payload, ...) is a string, not a stream: there is no .read(). Binary content comes as base64 with "BodyEncoding": "base64" beside it. A blob parameter takes the content as a string.
 - Also: json.encode/json.decode/json.indent, math, time, sum(). No files, network, imports or load().
 
 Starlark vs Python: no try/except, classes, f-strings ("%s" % x or "{}".format(x) instead), imports, or generators; top-level for/if/while are fine. Timestamps come back as ISO-8601 strings.

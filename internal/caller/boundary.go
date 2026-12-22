@@ -38,7 +38,9 @@ import (
 //   - a region looks like a region name.
 //
 // The parameters are one JSON document given to --cli-input-json. The CLI takes
-// the values in it literally: "file://x" and "http://x" stay these strings.
+// the values in it literally: "file://x" and "http://x" stay these strings. For
+// an operation whose response is a stream they are options, which the CLI does
+// not take literally; stream.go says how they stay what the caller sent.
 
 // ProfileRefused is the whole answer to a caller that sends a profile. Such a
 // call is meant for one account and must not run on another, so it is refused
@@ -62,11 +64,15 @@ var (
 // Only checkOperation makes one, and only an operation is put on a command line.
 type operation struct {
 	service, name string
-	// skeleton is the CLI's input skeleton (compact JSON); "{}" when the
-	// operation takes no parameters, nil when the CLI has none to give
-	// (streamingOutputs).
+	// skeleton is the input skeleton (compact JSON); "{}" when the operation
+	// takes no parameters.
 	skeleton json.RawMessage
+	// stream is set for an operation whose response is a stream.
+	stream *stream
 }
+
+// cannotRunError says why an API operation cannot be run.
+type cannotRunError struct{ error }
 
 // operations remembers which operations the CLI has described.
 type operations struct {
@@ -76,7 +82,8 @@ type operations struct {
 
 // checkOperation returns the API operation that service and name stand for, or
 // a refusal. The first use of an operation asks the CLI for its input skeleton,
-// which costs one CLI start and calls nothing.
+// which costs one CLI start (two when the response is a stream) and calls
+// nothing.
 func (c *CLI) checkOperation(ctx context.Context, service, name string) (*operation, error) {
 	refuse := func(code, format string, args ...any) error {
 		return &APIError{Service: service, Operation: name, Code: code, Message: fmt.Sprintf(format, args...)}
@@ -100,18 +107,14 @@ func (c *CLI) checkOperation(ctx context.Context, service, name string) (*operat
 	}
 
 	key := op.service + " " + op.name
-	if _, ok := streamingOutputs[key]; ok {
-		// An API operation known by name: the CLI gives no skeleton for an
-		// operation whose response is a stream.
-		return op, nil
-	}
 	if known, ok := c.operations.known.Load(key); ok {
 		return known.(*operation), nil
 	}
 	// Calls made together share one question, which goes on when the caller that
 	// asked it first gives up.
 	answer := c.operations.asking.DoChan(key, func() (any, error) {
-		stdout, stderr, err := c.run(context.WithoutCancel(ctx), []string{op.service, op.name, "--generate-cli-skeleton", "input"}, nil)
+		ctx := context.WithoutCancel(ctx)
+		stdout, stderr, err := c.run(ctx, []string{op.service, op.name, "--generate-cli-skeleton", "input"}, nil)
 		if le, ok := err.(localError); ok {
 			return nil, le
 		}
@@ -121,17 +124,30 @@ func (c *CLI) checkOperation(ctx context.Context, service, name string) (*operat
 			c.operations.known.Store(key, op)
 			return op, nil
 		}
+		isAPI, err := c.describeStream(ctx, op)
+		switch {
+		case isAPI && err == nil:
+			c.operations.known.Store(key, op)
+			return op, nil
+		case isAPI:
+			return nil, cannotRunError{err}
+		case err != nil:
+			return nil, err
+		}
 		return nil, errors.New(firstLine(ParseCLIError(stderr).Message))
 	})
 	select {
 	case r := <-answer:
 		var le localError
+		var cannot cannotRunError
 		switch {
 		case errors.As(r.Err, &le):
 			return nil, refuse(le.code, "%s", le.msg)
+		case errors.As(r.Err, &cannot):
+			return nil, refuse(CodeInvalidOperation, "`aws %s` is an API operation that this server cannot run, and nothing was run: %v.", key, cannot.error)
 		case r.Err != nil:
-			return nil, refuse(CodeInvalidOperation, "`aws %s` is not an API operation that this server can run, and nothing was run. The server runs only API operations that take their parameters as JSON: no other command of the CLI (configure, sso login, s3 cp, ...) and no operation whose response the CLI writes to a file. "+
-				"Check the service name (as in boto3) and the operation name (as in the API reference); an operation newer than the installed AWS CLI needs a newer CLI. The CLI said: %s", key, r.Err)
+			return nil, refuse(CodeInvalidOperation, "`aws %s` is not an API operation of the installed AWS CLI, and nothing was run. The server runs only API operations, no other command of the CLI (configure, sso login, s3 cp, ...). "+
+				"Check the service name (as in boto3) and the operation name (as in the API reference); an operation newer than the installed CLI needs a newer one, and the CLI has none that answer with an event stream. The CLI said: %s", key, r.Err)
 		}
 		return r.Val.(*operation), nil
 	case <-ctx.Done():

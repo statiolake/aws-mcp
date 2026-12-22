@@ -3,7 +3,6 @@ package caller
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,7 +12,6 @@ import (
 	"regexp"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/statiolake/aws-mcp/internal/awsname"
 )
@@ -22,10 +20,10 @@ import (
 //
 //	aws <service> <operation> --cli-input-json <params> --output json --no-paginate ...
 //
-// Every CLI operation accepts --cli-input-json (except those whose response is
-// a stream), so the API operations of every service are reachable, and nothing
-// else is (see boundary.go). Credentials are resolved by the CLI exactly as for
-// interactive use (profiles, SSO, environment, IMDS, ...).
+// An operation whose response is a stream takes its parameters as options
+// instead (see stream.go). The API operations of every service are reachable,
+// and nothing else is (see boundary.go). Credentials are resolved by the CLI
+// exactly as for interactive use (profiles, SSO, environment, IMDS, ...).
 type CLI struct {
 	// Path to the aws executable. Default "aws" (looked up in PATH).
 	Path string
@@ -42,8 +40,8 @@ type CLI struct {
 	MaxConcurrent int
 	// MaxResponseBytes bounds the CLI's stdout. Zero means 64 MiB.
 	MaxResponseBytes int64
-	// MaxBodyBytes bounds how much of a streamed response body (S3
-	// GetObject, Lambda Invoke) is returned. Zero means 1 MiB.
+	// MaxBodyBytes bounds a streamed response body (S3 GetObject, Lambda
+	// Invoke). A longer one is an error. Zero means 1 MiB.
 	MaxBodyBytes int64
 	// Env is appended to the inherited environment (tests use it).
 	Env []string
@@ -90,31 +88,20 @@ func NewCLI(c CLI) *CLI {
 	return &c
 }
 
-// streamingOutputs lists operations whose output member is a stream. The CLI
-// requires an output file name as a positional argument for these; the file
-// is read back into the named member of the result.
-var streamingOutputs = map[string]string{
-	"s3api get-object":         "Body",
-	"s3api get-object-torrent": "Body",
-	"lambda invoke":            "Payload",
-}
-
-// inlineParamLimit is the largest --cli-input-json passed on the command
-// line; larger requests go through a temporary file (Linux limits a single
-// argument to 128 KiB).
+// inlineParamLimit is how many bytes of parameters are passed on the command
+// line; what is larger goes through a temporary file (Linux limits a single
+// argument to 128 KiB, macOS all of them to 1 MiB).
 const inlineParamLimit = 64 << 10
 
-// args returns the CLI arguments for op, excluding any streaming output file
-// name.
-func (c *CLI) args(op *operation, region, params string) []string {
-	args := []string{
-		op.service, op.name,
-		"--cli-input-json", params,
+// args returns the CLI arguments for op with its input.
+func (c *CLI) args(op *operation, region string, input ...string) []string {
+	args := append([]string{op.service, op.name}, input...)
+	args = append(args,
 		"--output", "json",
 		"--no-paginate",
 		"--no-cli-pager",
 		"--cli-binary-format", "raw-in-base64-out",
-	}
+	)
 	if region == "" {
 		region = c.Region
 	}
@@ -140,59 +127,60 @@ func (c *CLI) callOnce(ctx context.Context, req *Request) (json.RawMessage, erro
 		return nil, err
 	}
 
-	params := "{}"
-	if len(bytes.TrimSpace(req.Params)) > 0 && string(bytes.TrimSpace(req.Params)) != "null" {
+	params := []byte("{}")
+	if p := bytes.TrimSpace(req.Params); len(p) > 0 && string(p) != "null" {
 		var buf bytes.Buffer
-		if err := json.Compact(&buf, req.Params); err != nil {
+		if err := json.Compact(&buf, p); err != nil {
 			return nil, apiErr(CodeInvalidRequest, "params are not valid JSON: "+err.Error())
 		}
-		var members map[string]json.RawMessage
-		if err := json.Unmarshal(buf.Bytes(), &members); err != nil {
-			return nil, apiErr(CodeInvalidRequest, "params must be a JSON object")
-		}
-		if err := op.checkParams(members); err != nil {
-			return nil, apiErr(CodeParamValidation, err.Error())
-		}
-		params = buf.String()
+		params = buf.Bytes()
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(params, &members); err != nil {
+		return nil, apiErr(CodeInvalidRequest, "params must be a JSON object")
+	}
+	if err := op.checkParams(members); err != nil {
+		return nil, apiErr(CodeParamValidation, err.Error())
 	}
 
-	var cleanup []string
-	defer func() {
-		for _, f := range cleanup {
-			os.Remove(f)
+	var dir callDir
+	defer dir.remove()
+	var bodyFile string
+	var input []string
+	switch {
+	case op.stream != nil:
+		options, err := op.stream.options(members, &dir)
+		if err != nil {
+			return nil, apiErr(CodeParamValidation, err.Error()+"; nothing was run")
 		}
-	}()
-	if len(params) > inlineParamLimit {
-		f, err := os.CreateTemp("", "aws-mcp-input-*.json")
+		if bodyFile, err = dir.file(nil); err != nil {
+			return nil, apiErr(CodeCLI, err.Error())
+		}
+		input = append([]string{bodyFile}, options...)
+	case len(params) > inlineParamLimit:
+		file, err := dir.file(params)
 		if err != nil {
 			return nil, apiErr(CodeCLI, err.Error())
 		}
-		cleanup = append(cleanup, f.Name())
-		_, werr := f.WriteString(params)
-		if cerr := f.Close(); werr == nil {
-			werr = cerr
-		}
-		if werr != nil {
-			return nil, apiErr(CodeCLI, werr.Error())
-		}
-		params = "file://" + f.Name()
+		input = []string{"--cli-input-json", "file://" + file}
+	default:
+		input = []string{"--cli-input-json", string(params)}
 	}
+	args := c.args(op, req.Region, input...)
 
-	args := c.args(op, req.Region, params)
-	bodyMember, streaming := streamingOutputs[op.service+" "+op.name]
-	var outFile string
-	if streaming {
-		f, err := os.CreateTemp("", "aws-mcp-body-*")
-		if err != nil {
-			return nil, apiErr(CodeCLI, err.Error())
+	var stdout *limitedBuffer
+	var stderr string
+	var runErr error
+	if op.stream != nil {
+		var tooLong bool
+		stdout, stderr, tooLong, runErr = c.runStream(ctx, args, bodyFile)
+		if tooLong {
+			return nil, apiErr(CodeCLI, fmt.Sprintf("the call was made, but %s in its response is longer than %d bytes, the most this server accepts, so nothing of the response is returned. Repeating it as it is does not help. "+
+				"Ask for a part if the operation can give one (s3 GetObject: Range=\"bytes=0-%d\"), or ask the person who runs this server to raise --max-body.", op.stream.body, c.MaxBodyBytes, c.MaxBodyBytes-1))
 		}
-		f.Close()
-		outFile = f.Name()
-		cleanup = append(cleanup, outFile)
-		args = append(args, outFile)
+	} else {
+		stdout, stderr, runErr = c.run(ctx, args, nil)
 	}
-
-	stdout, stderr, runErr := c.run(ctx, args, nil)
 	if runErr != nil {
 		if code, ok := runErr.(localError); ok {
 			return nil, apiErr(code.code, code.msg)
@@ -216,8 +204,12 @@ func (c *CLI) callOnce(ctx context.Context, req *Request) (json.RawMessage, erro
 	if err := json.Compact(&buf, out); err != nil {
 		return nil, apiErr(CodeCLI, "CLI printed invalid JSON: "+truncate(string(out), 500))
 	}
-	if streaming {
-		return c.attachBody(buf.Bytes(), outFile, bodyMember)
+	if op.stream != nil {
+		result, err := attachBody(buf.Bytes(), bodyFile, op.stream.body)
+		if err != nil {
+			return nil, apiErr(CodeCLI, "cannot read the response: "+err.Error())
+		}
+		return result, nil
 	}
 	return buf.Bytes(), nil
 }
@@ -245,7 +237,8 @@ func (c *CLI) run(ctx context.Context, args, env []string) (*limitedBuffer, stri
 	}
 
 	cmd := exec.CommandContext(ctx, c.Path, args...)
-	cmd.Env = append(os.Environ(), "AWS_PAGER=", "AWS_CLI_AUTO_PROMPT=off")
+	// The files made for the CLI are UTF-8, whatever the locale.
+	cmd.Env = append(os.Environ(), "AWS_PAGER=", "AWS_CLI_AUTO_PROMPT=off", "AWS_CLI_FILE_ENCODING=UTF-8")
 	cmd.Env = append(cmd.Env, c.Env...)
 	cmd.Env = withEnv(cmd.Env, env)
 	cmd.WaitDelay = 2 * time.Second
@@ -295,47 +288,11 @@ func withEnv(base, set []string) []string {
 	return out
 }
 
-// attachBody reads a streamed output file into member of the JSON result.
-func (c *CLI) attachBody(result []byte, path, member string) (json.RawMessage, error) {
-	var m map[string]json.RawMessage
-	if err := json.Unmarshal(result, &m); err != nil || m == nil {
-		m = map[string]json.RawMessage{}
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	data := make([]byte, c.MaxBodyBytes+1)
-	n, _ := readFull(f, data)
-	data = data[:n]
-	if int64(n) > c.MaxBodyBytes {
-		data = data[:c.MaxBodyBytes]
-		m[member+"Truncated"] = json.RawMessage("true")
-	}
-	var v any = string(data)
-	if !utf8.Valid(data) {
-		v = base64.StdEncoding.EncodeToString(data)
-		m[member+"Encoding"] = json.RawMessage(`"base64"`)
-	}
-	enc, _ := json.Marshal(v)
-	m[member] = enc
-	return json.Marshal(m)
-}
-
-func readFull(f *os.File, buf []byte) (int, error) {
-	n := 0
-	for n < len(buf) {
-		k, err := f.Read(buf[n:])
-		n += k
-		if err != nil {
-			return n, err
-		}
-	}
-	return n, nil
-}
-
 var awsErrorRE = regexp.MustCompile(`(?s)An error occurred \(([^)]+)\) when calling the (\w+) operation(?: \([^)]*\))?:\s*(.*)`)
+
+// invalidChoiceRE finds the CLI's answer to a name it does not know:
+// "Found invalid choice 'x'", in older versions "Invalid choice, valid ...".
+var invalidChoiceRE = regexp.MustCompile(`(Found i|I)nvalid choice`)
 
 // ParseCLIError turns the CLI's stderr into an APIError. Service errors look
 // like
@@ -357,28 +314,22 @@ func ParseCLIError(stderr string) *APIError {
 		strings.Contains(s, "Token has expired and refresh failed"),
 		strings.Contains(s, "The config profile (") && strings.Contains(s, "could not be found"):
 		code = CodeNoCredentials
-	case strings.Contains(s, "Parameter validation failed"),
+	case invalidChoiceRE.MatchString(s):
+		code = CodeInvalidOperation
+		// Usage text precedes or follows the message; keep the message.
+		s = "unknown service or operation for the AWS CLI (" + firstLine(s[invalidChoiceRE.FindStringIndex(s)[0]:]) + ")"
+	case strings.Contains(s, "An error occurred (ParamValidation)"),
+		strings.Contains(s, "Parameter validation failed"),
 		strings.Contains(s, "Error parsing parameter"),
 		strings.Contains(s, "Unknown parameter"),
 		strings.Contains(s, "Invalid type for parameter"),
 		strings.Contains(s, "Missing required parameter"):
 		code = CodeParamValidation
-	case strings.Contains(s, "Invalid choice"):
-		code = CodeInvalidOperation
-		s = "unknown service or operation for the AWS CLI (" + firstLine(lastInvalidChoice(s)) + ")"
 	}
 	if s == "" {
 		s = "the AWS CLI exited with an error and no message"
 	}
 	return &APIError{Code: code, Message: truncate(s, 4000)}
-}
-
-func lastInvalidChoice(s string) string {
-	if i := strings.Index(s, "Invalid choice"); i >= 0 {
-		// Usage text precedes the message; keep the message and a few choices.
-		return truncate(s[i:], 300)
-	}
-	return s
 }
 
 func firstLine(s string) string {

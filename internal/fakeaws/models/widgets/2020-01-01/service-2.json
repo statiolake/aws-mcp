@@ -1,0 +1,55 @@
+{
+  "version": "2.0",
+  "metadata": {"apiVersion": "2020-01-01", "endpointPrefix": "widgets", "protocol": "rest-json", "protocols": ["rest-json"], "serviceFullName": "A made-up service with a parameter of every kind", "serviceId": "Widgets", "signatureVersion": "v4", "signingName": "widgets", "uid": "widgets-2020-01-01"},
+  "operations": {
+    "DrawWidget": {"name": "DrawWidget", "http": {"method": "POST", "requestUri": "/draw"}, "input": {"shape": "DrawWidgetRequest"}, "output": {"shape": "DrawWidgetResponse"}},
+    "UploadWidget": {"name": "UploadWidget", "http": {"method": "POST", "requestUri": "/upload"}, "input": {"shape": "UploadWidgetRequest"}, "output": {"shape": "DrawWidgetResponse"}},
+    "DrawDefault": {"name": "DrawDefault", "http": {"method": "POST", "requestUri": "/default"}, "output": {"shape": "DrawWidgetResponse"}},
+    "ShadowedWidget": {"name": "ShadowedWidget", "http": {"method": "POST", "requestUri": "/shadowed"}, "input": {"shape": "DrawWidgetRequest"}, "output": {"shape": "DrawWidgetResponse"}}
+  },
+  "shapes": {
+    "DrawWidgetRequest": {
+      "type": "structure",
+      "required": ["Name", "Token"],
+      "members": {
+        "Name": {"shape": "String"},
+        "Token": {"shape": "String", "idempotencyToken": true},
+        "Outline": {"shape": "Boolean"},
+        "Width": {"shape": "Integer"},
+        "Radius": {"shape": "Long"},
+        "Zoom": {"shape": "Double"},
+        "Since": {"shape": "Timestamp"},
+        "Image": {"shape": "Blob"},
+        "Frame": {"shape": "Frame"},
+        "Labels": {"shape": "Labels"},
+        "Layers": {"shape": "Layers"},
+        "Frames": {"shape": "Frames"},
+        "Context": {"shape": "String", "jsonvalue": true, "location": "header", "locationName": "x-widget-context"},
+        "Profile": {"shape": "String"},
+        "Endpoint": {"shape": "String"},
+        "Paginate": {"shape": "Boolean"}
+      }
+    },
+    "UploadWidgetRequest": {"type": "structure", "members": {"Content": {"shape": "Upload"}}, "payload": "Content"},
+    "DrawWidgetResponse": {
+      "type": "structure",
+      "members": {
+        "Picture": {"shape": "Upload"},
+        "Format": {"shape": "String", "location": "header", "locationName": "Content-Type"}
+      },
+      "payload": "Picture"
+    },
+    "Frame": {"type": "structure", "members": {"Title": {"shape": "String"}, "Icon": {"shape": "Blob"}, "Inner": {"shape": "Frame"}}},
+    "Frames": {"type": "list", "member": {"shape": "Frame"}},
+    "Labels": {"type": "map", "key": {"shape": "String"}, "value": {"shape": "String"}},
+    "Layers": {"type": "list", "member": {"shape": "String"}},
+    "Blob": {"type": "blob"},
+    "Upload": {"type": "blob", "streaming": true},
+    "Boolean": {"type": "boolean"},
+    "Double": {"type": "double"},
+    "Integer": {"type": "integer"},
+    "Long": {"type": "long"},
+    "String": {"type": "string"},
+    "Timestamp": {"type": "timestamp"}
+  }
+}

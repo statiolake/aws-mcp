@@ -1,0 +1,33 @@
+{
+  "version": "2.0",
+  "metadata": {"apiVersion": "2015-03-31", "endpointPrefix": "lambda", "protocol": "rest-json", "protocols": ["rest-json"], "serviceFullName": "The operations of Lambda that the tests use", "serviceId": "Lambda", "signatureVersion": "v4", "uid": "lambda-2015-03-31"},
+  "operations": {
+    "Invoke": {"name": "Invoke", "http": {"method": "POST", "requestUri": "/2015-03-31/functions/{FunctionName}/invocations"}, "input": {"shape": "InvocationRequest"}, "output": {"shape": "InvocationResponse"}}
+  },
+  "shapes": {
+    "InvocationRequest": {
+      "type": "structure",
+      "required": ["FunctionName"],
+      "members": {
+        "FunctionName": {"shape": "String", "location": "uri", "locationName": "FunctionName"},
+        "InvocationType": {"shape": "InvocationType", "location": "header", "locationName": "X-Amz-Invocation-Type"},
+        "Payload": {"shape": "Blob"},
+        "Qualifier": {"shape": "String", "location": "querystring", "locationName": "Qualifier"}
+      },
+      "payload": "Payload"
+    },
+    "InvocationResponse": {
+      "type": "structure",
+      "members": {
+        "StatusCode": {"shape": "Integer", "location": "statusCode"},
+        "FunctionError": {"shape": "String", "location": "header", "locationName": "X-Amz-Function-Error"},
+        "Payload": {"shape": "Blob"}
+      },
+      "payload": "Payload"
+    },
+    "InvocationType": {"type": "string", "enum": ["Event", "RequestResponse", "DryRun"]},
+    "Blob": {"type": "blob", "sensitive": true},
+    "Integer": {"type": "integer"},
+    "String": {"type": "string"}
+  }
+}

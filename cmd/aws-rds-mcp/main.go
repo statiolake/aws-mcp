@@ -38,6 +38,7 @@ func realMain(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	srv := newServer(cfg, nil)
+	srv.AddReceivingMiddleware(mcpx.CancelWith(ctx))
 	if err := srv.Run(ctx, &mcp.StdioTransport{}); err != nil && ctx.Err() == nil {
 		fmt.Fprintln(os.Stderr, "aws-rds-mcp:", err)
 		return 1

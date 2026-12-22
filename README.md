@@ -32,9 +32,10 @@ Python syntax, deterministic, no file or network access — plus an `aws`
 module that mirrors boto3 closely enough that code LLMs already know works.
 
 Calls go through the **AWS CLI v2** (`aws <service> <operation>
---cli-input-json ...`). Every CLI operation accepts `--cli-input-json`, so every
-operation of every service is reachable, and credentials (profiles, SSO,
-environment, IMDS, ...) are resolved by the CLI exactly as on your terminal.
+--cli-input-json ...`). The operations of every service are reachable (the few
+exceptions are under [Limitations](#limitations)), and credentials (profiles,
+SSO, environment, IMDS, ...) are resolved by the CLI exactly as on your
+terminal.
 
 ## Footprint
 
@@ -158,7 +159,8 @@ calling AWS or needing credentials:
 
 - the request skeleton from `aws <service> <operation> --generate-cli-skeleton input`
   (every parameter with a placeholder value of its type, nested structures
-  included), and
+  included; for an operation whose response is a stream the CLI prints none,
+  and the same is built from the CLI's own service model), and
 - the CLI's reference page, `aws <service> <operation> help`, trimmed to
   NAME, DESCRIPTION, OPTIONS, OUTPUT and EXAMPLES (synopsis and global
   options dropped; `max_length` characters, default 20 000).
@@ -194,11 +196,50 @@ CLI to get it):
   kebab-case; only three boto3 names differ from the CLI's: `s3` → `s3api`,
   `config` → `configservice`, `codedeploy` → `deploy`);
 - `describe_aws_operation` reads parameters from the CLI's own model, and
-  whether a name is an API operation at all is asked of the CLI too.
+  whether a name is an API operation at all is asked of the CLI too;
+- so is which operations answer with a stream, and what their parameters are
+  (see [Streamed responses](#streamed-responses)).
 
 A test (`TestUnknownServiceEndToEnd`) drives a made-up `quantum-ledger`
 service through `run_script`, `call_aws` and `describe_aws_operation` down to
 the fake CLI.
+
+## Streamed responses
+
+The CLI writes the response of some operations to a file: S3 `GetObject`, Lambda
+`Invoke`, Bedrock `InvokeModel`, Polly `SynthesizeSpeech` and some sixty others.
+They are called like any other, and what the CLI wrote is put into the response
+under the name it has in boto3 (`Body`, `Payload`, `AudioStream`, ...):
+
+- Text (valid UTF-8) is returned as it is. Anything else is returned as base64,
+  with `"BodyEncoding": "base64"` beside `Body` (`<name>Encoding` in general).
+- A response longer than `--max-body` (1 MiB) is an error and nothing of it is
+  returned; the CLI is stopped, so a huge object is not downloaded first. The
+  call has been made by then. S3 objects can be read in parts with `Range`.
+- The file is in a temporary directory that only the server's user can open. It
+  is removed when the call ends, also when it fails, is cancelled or the server
+  is told to stop. Only a server that is killed outright leaves it behind.
+
+The CLI accepts no `--cli-input-json` for these operations, only one option for
+each parameter, and it does not take the value of an option literally: a value
+that begins with `file://` is replaced by the content of that file, for example.
+No setting turns this off. The server gives the CLI such a value in a form that
+it cannot misread, so that a caller cannot read files of the machine through it.
+What follows from that:
+
+- A parameter must have the type the API gives it: a structure is an object, never
+  the CLI's `Key=value` shorthand, and a number is a number, not a string.
+- Content (`Payload`, `Body`, `inputStream`, ...) is a string that is sent as it is.
+  JSON is sent as its text, `json.encode({...})` in a script. Binary content
+  cannot be sent.
+- A text that contains a carriage return and also begins like a URL
+  (`file://...`), contains a NUL or is longer than about 64 KB is refused, unless
+  it is content.
+- A parameter named like one of the CLI's own options, or like the beginning of
+  one, is refused. No operation of AWS CLI 2.44 has one.
+- These operations need a CLI whose debug log says where its service models and
+  its own options are described. 2.9 is new enough; with one that is too old
+  (2.0.30) they are refused, and the answer says so.
 
 ## The AWS profile is the boundary
 
@@ -218,14 +259,17 @@ Nothing else a caller sends is a way around it:
 
 - Service, operation and region must look like names, so none can be a CLI
   option such as `--profile=...` or `--endpoint-url=...`.
-- Only API operations run. The CLI is asked for an operation's input skeleton
-  before its first call, and only API operations have one; `configure`,
+- Only API operations run. Before the first call of an operation the CLI is asked
+  for its input skeleton, which only API operations have, or, when the response
+  is a stream, whether it built the command from a service model; `configure`,
   `sso login`, `s3 cp` and the like are refused.
 - A name defined in the CLI's alias file (`~/.aws/cli/alias`) is refused: an
   alias can run any command with any profile. If one of your aliases has the
   name of a real service or operation, rename it to use that operation here.
 - Parameters are one JSON document in which the CLI takes every value
-  literally: `file://...` is a string, not the file.
+  literally: `file://...` is a string, not the file. Where the CLI takes no JSON
+  they arrive just as literally, and none can become an option such as
+  `--profile` (see [Streamed responses](#streamed-responses)).
 
 What the boundary does not cover:
 
@@ -271,7 +315,7 @@ Every flag has an environment variable default.
 | `--max-calls` | `AWS_MCP_MAX_CALLS` | 100 | AWS calls per script |
 | `--concurrency` | `AWS_MCP_CONCURRENCY` | 8 | parallel CLI processes |
 | `--max-pages` | `AWS_MCP_MAX_PAGES` | 20 | default `paginate` page limit |
-| `--max-body` | `AWS_MCP_MAX_BODY` | 1048576 | bytes of an S3 `GetObject` body returned |
+| `--max-body` | `AWS_MCP_MAX_BODY` | 1048576 | longest streamed response accepted, in bytes (S3 `GetObject`, Lambda `Invoke`, ...) |
 | `--auth-refresh` | `AWS_MCP_AUTH_REFRESH` | none | command that signs in again when credentials expire, as a JSON array (below) |
 | `--auth-refresh-timeout` | `AWS_MCP_AUTH_REFRESH_TIMEOUT` | `5m` | per run of that command |
 
@@ -383,7 +427,7 @@ mfa = aws.batch([(iam, "list_mfa_devices", {"UserName": u["UserName"]}) for u in
 [u["UserName"] for u, m in zip(users, mfa) if not m["MFADevices"]]
 ```
 
-Read a small object from S3 (streamed bodies are returned as `Body`):
+Read a small object from S3:
 
 ```python
 aws.client("s3").get_object(Bucket="my-bucket", Key="config.json")["Body"]
@@ -393,13 +437,17 @@ aws.client("s3").get_object(Bucket="my-bucket", Key="config.json")["Body"]
 
 - Each call costs one CLI start-up (~0.3–1 s); use `aws.batch` to overlap them.
   The first call of an operation in the life of a server costs one more, for
-  the check that it is an API operation.
+  the check that it is an API operation, and two more when its response is a
+  stream.
 - `paginate` recognises continuation tokens by name (botocore's paginator
   models are not visible through the CLI); pass `_input_token`/`_output_token`
   for APIs it does not know.
-- Streaming outputs are supported for `s3 GetObject` and `lambda Invoke`; blob
-  inputs take raw strings (`--cli-binary-format raw-in-base64-out`);
-  event-stream operations are not supported.
+- Operations that answer with an event stream are not supported: S3
+  `SelectObjectContent`, and those the CLI itself leaves out (Bedrock
+  `ConverseStream`, ...). Nor is `iam CreateVirtualMFADevice`, whose response the
+  CLI turns into an image file.
+- Binary input is not supported: a blob parameter takes a string, which is sent as
+  it is (`--cli-binary-format raw-in-base64-out`).
 - Requires AWS CLI **v2**.
 
 ## Development
@@ -409,7 +457,9 @@ go vet ./... && go test ./...
 ```
 
 Tests never touch AWS: the test binary doubles as a fake `aws` executable
-(`internal/fakeaws`) that answers from canned rules and logs each invocation.
+(`internal/fakeaws`) that answers from canned rules and logs each invocation. It
+reads its command line as the real one does and refuses what that refuses, except
+that it does not know the parameters of operations that take JSON.
 
 Layout:
 

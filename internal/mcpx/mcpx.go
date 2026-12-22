@@ -51,6 +51,21 @@ func RefuseProfile(next mcp.MethodHandler) mcp.MethodHandler {
 	}
 }
 
+// CancelWith is middleware that cancels the running calls when ctx ends. The
+// server waits for them before it exits, and a client that has asked it to stop
+// may not wait that long: it would be killed with an aws process running and
+// the files of the call still there.
+func CancelWith(ctx context.Context) mcp.Middleware {
+	return func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(callCtx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			callCtx, cancel := context.WithCancel(callCtx)
+			defer cancel()
+			defer context.AfterFunc(ctx, cancel)()
+			return next(callCtx, method, req)
+		}
+	}
+}
+
 // LimitText cuts s to max bytes and says so.
 func LimitText(s string, max int) string {
 	if len(s) <= max {
